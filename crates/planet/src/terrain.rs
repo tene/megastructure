@@ -8,6 +8,7 @@
 //! surface is rubble. Undug samples store nothing.
 
 use crate::cube::{self, Face};
+use crate::deposits::OreKind;
 use crate::geology::{Material, PlanetSpec, Resource};
 use glam::{DVec3, Vec3};
 use std::collections::HashMap;
@@ -66,6 +67,27 @@ pub struct EditResult {
     /// rebuilding meshes.
     pub affected_dir: DVec3,
     pub affected_angle: f64,
+}
+
+/// The richest point a scan found for one kind of ore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanHit {
+    pub grade: f32,
+    pub point: Vec3,
+    /// Distance below the scanned surface point, in metres.
+    pub depth: f32,
+}
+
+/// What a scan found, indexed by [`OreKind::index`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScanResult {
+    pub best: [Option<ScanHit>; 3],
+}
+
+impl ScanResult {
+    pub fn get(&self, kind: OreKind) -> Option<ScanHit> {
+        self.best[kind.index()]
+    }
 }
 
 pub struct Planet {
@@ -236,6 +258,54 @@ impl Planet {
         None
     }
 
+    /// Prospecting scan: looks into the ground from surface point `surface`
+    /// along `dir`, in a cone about 20 degrees wide, up to `range` metres
+    /// deep, and reports the richest ore of each kind it passes through.
+    pub fn scan(&self, surface: Vec3, dir: Vec3, range: f32) -> ScanResult {
+        let dir = dir.normalize();
+        let side = dir.any_orthonormal_vector();
+        let side2 = dir.cross(side);
+        let mut rays = vec![dir];
+        for ring in [0.12f32, 0.24] {
+            for k in 0..6 {
+                let phi = k as f32 / 6.0 * std::f32::consts::TAU + ring * 10.0;
+                rays.push((dir + (side * phi.cos() + side2 * phi.sin()) * ring).normalize());
+            }
+        }
+        let mut res = ScanResult::default();
+        let steps = (range / 1.5).ceil() as usize;
+        for ray in rays {
+            for s in 1..=steps {
+                let t = s as f32 * range / steps as f32;
+                let p = surface + ray * t;
+                let Some(mat) = self.material_at_point(p) else {
+                    continue;
+                };
+                let ores = self.spec.ores_at(p, mat);
+                for (kind, grade) in [
+                    (OreKind::Iron, ores.iron),
+                    (OreKind::Ilmenite, ores.ilmenite),
+                    (OreKind::Ice, ores.ice),
+                ] {
+                    let slot = &mut res.best[kind.index()];
+                    if grade > 0.01 && slot.is_none_or(|h| grade > h.grade) {
+                        *slot = Some(ScanHit {
+                            grade,
+                            point: p,
+                            depth: t,
+                        });
+                    }
+                }
+            }
+        }
+        res
+    }
+
+    /// The strongest ore anomaly a sensor at `pos` picks up within `range`.
+    pub fn anomaly(&self, pos: Vec3, range: f32) -> Option<crate::deposits::Anomaly> {
+        crate::deposits::strongest_anomaly(&self.spec.deposits, pos, range, 1e-4)
+    }
+
     /// Every grid sample within `angle` radians of `centre`, as
     /// `(face, i, j, dir)`.
     fn samples_in_cap(&self, centre: DVec3, angle: f64) -> Vec<(Face, u32, u32, DVec3)> {
@@ -285,11 +355,24 @@ impl Planet {
     /// layer's stable slope (steep in rock, gentle in regolith). Never digs
     /// into the molten core.
     pub fn dig(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
+        let c_dir = centre.as_dvec3().normalize();
+        let floor_r = (centre.length() - depth).max(self.spec.core_radius + 0.01);
+        let profile = WallProfile::new(&self.spec, c_dir, floor_r);
+        self.dig_with(centre, radius, profile)
+    }
+
+    /// Dig a narrow, cased shaft: like [`Planet::dig`] but with near-vertical
+    /// walls whatever the rock, as a drill rig does.
+    pub fn dig_shaft(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
+        let floor_r = (centre.length() - depth).max(self.spec.core_radius + 0.01);
+        let profile = WallProfile::fixed(floor_r, SHAFT_WALL_SLOPE);
+        self.dig_with(centre, radius, profile)
+    }
+
+    fn dig_with(&mut self, centre: Vec3, radius: f32, profile: WallProfile) -> EditResult {
         let n = self.n();
         let c_dir = centre.as_dvec3().normalize();
         let c_r = centre.length();
-        let floor_r = (c_r - depth).max(self.spec.core_radius + 0.01);
-        let profile = WallProfile::new(&self.spec, c_dir, floor_r);
         // Assume nearby ground rises at most a little above the centre; higher
         // ground beyond this reach is left for a later dig.
         let reach = radius + profile.run_to(c_r + self.spec.relief * 0.5 + 5.0);
@@ -449,7 +532,24 @@ impl Band {
     }
 }
 
+/// Wall slope of a cased drill shaft (rise over run).
+const SHAFT_WALL_SLOPE: f32 = 8.0;
+
 impl WallProfile {
+    /// One plain slope from the floor up, whatever the layers.
+    fn fixed(floor: f32, slope: f32) -> Self {
+        Self {
+            floor,
+            bands: vec![Band {
+                bottom: floor,
+                top: f32::INFINITY,
+                slope,
+                bench_h: 1.0,
+                bench_w: 0.0,
+            }],
+        }
+    }
+
     fn new(spec: &PlanetSpec, dir: DVec3, floor: f32) -> Self {
         let base = spec.base_height(dir);
         let [_core, mantle, basalt, anorth] = spec.layer_tops(dir, base);
@@ -751,6 +851,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn scanner_finds_a_known_deposit() {
+        let p = moon();
+        let d = p
+            .spec
+            .deposits
+            .iter()
+            .find(|d| d.kind == OreKind::Iron && d.radius > 20.0 && d.top_depth < 60.0)
+            .expect("an iron body")
+            .clone();
+        let up = d.centre.normalize();
+        let surface = up * p.height_at_dir(up.as_dvec3());
+        let depth_to_centre = (surface - d.centre).length();
+        let res = p.scan(surface, -up, depth_to_centre + 10.0);
+        let hit = res.get(OreKind::Iron).expect("iron found");
+        assert!(hit.grade > 0.5 * d.grade, "{hit:?} vs {d:?}");
+        // Scanning away from the deposit finds nothing there.
+        let away = (up + up.any_orthonormal_vector() * 0.6).normalize();
+        let s2 = away * p.height_at_dir(away.as_dvec3());
+        let far = p.scan(s2, -away, 10.0);
+        assert!(
+            far.get(OreKind::Iron)
+                .is_none_or(|h| h.point.distance(d.centre) > d.radius)
+        );
+    }
+
+    #[test]
+    fn shafts_are_narrow() {
+        let mut p = moon();
+        let c = surface_point(&p, Vec3::new(0.7, -0.2, 0.3));
+        let pit = p.dig(c, 2.0, 10.0).mined.total();
+        let c2 = surface_point(&p, Vec3::new(-0.7, -0.2, 0.3));
+        let shaft = p.dig_shaft(c2, 2.0, 10.0).mined.total();
+        assert!(shaft < pit * 0.5, "shaft {shaft} pit {pit}");
+        let floor = p.height_at_dir(c2.as_dvec3());
+        assert!((c2.length() - floor - 10.0).abs() < 0.1);
     }
 
     #[test]

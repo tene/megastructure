@@ -8,7 +8,7 @@ use crate::terrain::{LodFocus, PlanetRes, TerrainEdited};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use planet::{Material, Resource, Yield};
+use planet::{Material, Resource, ScanResult, Yield};
 
 pub const EYE_HEIGHT: f32 = 1.7;
 const WALK_SPEED: f32 = 5.0;
@@ -20,6 +20,10 @@ const MOUSE_SENSITIVITY: f32 = 0.0025;
 const HAND_REACH: f32 = 12.0;
 const FLY_REACH: f32 = 600.0;
 const DIG_INTERVAL: f32 = 0.15;
+/// How deep the handheld scanner sees. Upgrades will raise this.
+pub const SCAN_RANGE: f32 = 60.0;
+/// How far the scanner's anomaly sensor reaches.
+pub const SENSOR_RANGE: f32 = 400.0;
 
 pub struct PlayerPlugin;
 
@@ -27,6 +31,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Inventory>()
             .init_resource::<Tool>()
+            .add_systems(Startup, gizmos_on_top)
             .add_systems(
                 Update,
                 (
@@ -46,10 +51,28 @@ impl Plugin for PlayerPlugin {
 #[derive(Resource, Default)]
 pub struct Inventory(pub Yield);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolMode {
+    Dig,
+    Scan,
+    Build(crate::factory::MachineKind),
+    /// Placing conveyors between machines.
+    Link,
+}
+
 #[derive(Resource)]
 pub struct Tool {
+    pub mode: ToolMode,
+    /// Latest scanner reading, while scanning.
+    pub scan: Option<ScanResult>,
+    /// Strongest ore anomaly nearby, while scanning.
+    pub anomaly: Option<planet::Anomaly>,
     pub radius: f32,
-    cooldown: f32,
+    pub cooldown: f32,
+    /// Machine under the cursor, if any.
+    pub hover_machine: Option<Entity>,
+    /// First machine picked for a new conveyor.
+    pub link_from: Option<Entity>,
     /// Where the tool is pointing, if at the ground.
     pub target: Option<Vec3>,
     pub target_material: Option<Material>,
@@ -60,8 +83,13 @@ pub struct Tool {
 impl Default for Tool {
     fn default() -> Self {
         Self {
+            mode: ToolMode::Dig,
+            scan: None,
+            anomaly: None,
             radius: 3.0,
             cooldown: 0.0,
+            hover_machine: None,
+            link_from: None,
             target: None,
             target_material: None,
             last_action: String::new(),
@@ -191,6 +219,28 @@ fn adjust_tool(
     if keys.just_pressed(KeyCode::BracketLeft) || keys.just_pressed(KeyCode::Minus) {
         steps -= 1;
     }
+    if keys.just_pressed(KeyCode::Digit1) {
+        tool.mode = ToolMode::Dig;
+    }
+    if keys.just_pressed(KeyCode::Digit2) {
+        tool.mode = ToolMode::Scan;
+    }
+    use crate::factory::MachineKind;
+    for (key, kind) in [
+        (KeyCode::Digit3, MachineKind::Drill),
+        (KeyCode::Digit4, MachineKind::Smelter),
+        (KeyCode::Digit5, MachineKind::Storage),
+    ] {
+        if keys.just_pressed(key) {
+            tool.mode = ToolMode::Build(kind);
+        }
+    }
+    if keys.just_pressed(KeyCode::Digit6) {
+        tool.mode = ToolMode::Link;
+    }
+    if !matches!(tool.mode, ToolMode::Link) {
+        tool.link_from = None;
+    }
     if steps != 0 {
         tool.radius = (tool.radius * 1.25f32.powi(steps)).clamp(0.5, 80.0);
     }
@@ -283,6 +333,17 @@ fn use_tool(
         .target
         .and_then(|t| planet.material_at_point(t - t.normalize() * 0.05));
     tool.cooldown -= time.delta_secs();
+    tool.scan = match (tool.mode, tool.target) {
+        (ToolMode::Scan, Some(t)) => Some(planet.scan(t, p.look_dir(), SCAN_RANGE)),
+        _ => None,
+    };
+    tool.anomaly = match tool.mode {
+        ToolMode::Scan => planet.anomaly(p.eye(), SENSOR_RANGE),
+        _ => None,
+    };
+    if tool.mode != ToolMode::Dig {
+        return;
+    }
 
     if !cursor_grabbed(&cursor) {
         return;
@@ -322,7 +383,40 @@ fn use_tool(
     }
 }
 
-fn draw_target(tool: Res<Tool>, mut gizmos: Gizmos) {
+/// Draw tool markers and scanner hits through the terrain.
+fn gizmos_on_top(mut store: ResMut<GizmoConfigStore>) {
+    store.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = -1.0;
+}
+
+fn draw_target(tool: Res<Tool>, players: Query<&Player>, mut gizmos: Gizmos) {
+    // A compass needle in front of you, pointing along the ground toward the
+    // strongest anomaly.
+    if let (Some(a), Ok(p)) = (tool.anomaly, players.single()) {
+        let up = p.up();
+        let to = a.centre - p.eye();
+        let flat = (to - up * to.dot(up)).normalize_or_zero();
+        let base = p.eye() + p.forward * 2.0 - up * 0.6;
+        let c = crate::palette::ore_color(a.kind);
+        gizmos.arrow(base, base + flat * 0.7, c);
+    }
+    if let Some(scan) = &tool.scan {
+        for kind in planet::OreKind::ALL {
+            if let Some(hit) = scan.get(kind) {
+                let c = crate::palette::ore_color(kind);
+                gizmos.sphere(
+                    Isometry3d::from_translation(hit.point),
+                    0.3 + 2.0 * hit.grade,
+                    c,
+                );
+            }
+        }
+        if tool.mode == ToolMode::Scan {
+            return;
+        }
+    }
+    if tool.mode != ToolMode::Dig {
+        return;
+    }
     if let Some(t) = tool.target {
         let up = t.normalize();
         let iso = Isometry3d::new(t + up * 0.05, Quat::from_rotation_arc(Vec3::Z, up));

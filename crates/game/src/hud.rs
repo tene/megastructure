@@ -1,8 +1,9 @@
 //! On-screen readouts: planet mass and gravity, where you are, what you are
 //! pointing at, and what you have dug up.
 
-use crate::player::{Inventory, Player, Tool, format_mass};
+use crate::player::{Inventory, Player, SCAN_RANGE, SENSOR_RANGE, Tool, ToolMode, format_mass};
 use crate::terrain::PlanetRes;
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use planet::Resource;
 use std::fmt::Write;
@@ -11,7 +12,9 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, update);
+        app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, update);
     }
 }
 
@@ -43,12 +46,16 @@ fn setup(mut commands: Commands) {
     ));
 }
 
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn update(
     planet: Res<PlanetRes>,
     players: Query<&Player>,
     tool: Res<Tool>,
     inventory: Res<Inventory>,
     mut text: Query<&mut Text, With<HudText>>,
+    diagnostics: Res<DiagnosticsStore>,
+    hover: Res<crate::factory::HoverInfo>,
+    stats: Res<crate::factory::FactoryStats>,
 ) {
     let (Ok(p), Ok(mut text)) = (players.single(), text.single_mut()) else {
         return;
@@ -59,6 +66,15 @@ fn update(
     let ground = planet.height_at_dir(dir);
 
     let mut s = String::new();
+    let fps = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed());
+    let frame_ms = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .and_then(|d| d.smoothed());
+    if let (Some(fps), Some(ms)) = (fps, frame_ms) {
+        let _ = writeln!(s, "{fps:.0} FPS ({ms:.1} ms)");
+    }
     let _ = writeln!(
         s,
         "STARTER MOON   seed {}   radius {:.0} m",
@@ -101,8 +117,98 @@ fn update(
         }
         _ => s.push_str("Target: none in reach\n"),
     }
-    let _ = writeln!(s, "Tool radius {:.1} m   {}", tool.radius, tool.last_action);
+    match tool.mode {
+        ToolMode::Dig => {
+            let _ = writeln!(
+                s,
+                "[1] DIG  radius {:.1} m   {}",
+                tool.radius, tool.last_action
+            );
+        }
+        ToolMode::Scan => {
+            let _ = writeln!(
+                s,
+                "[2] SCANNER  depth {SCAN_RANGE:.0} m, sensor {SENSOR_RANGE:.0} m"
+            );
+            match tool.anomaly {
+                Some(a) => {
+                    let level = if a.strength > 0.05 {
+                        "STRONG"
+                    } else if a.strength > 0.005 {
+                        "medium"
+                    } else {
+                        "faint"
+                    };
+                    let up = p.up();
+                    let to = a.centre - p.eye();
+                    let flat = to - up * to.dot(up);
+                    let ahead = flat.normalize_or_zero().dot(p.forward);
+                    let side = flat.normalize_or_zero().dot(p.right());
+                    let bearing = if ahead > 0.7 {
+                        "ahead"
+                    } else if ahead < -0.7 {
+                        "behind"
+                    } else if side > 0.0 {
+                        "to the right"
+                    } else {
+                        "to the left"
+                    };
+                    let _ = writeln!(
+                        s,
+                        "  Anomaly: {} {level}, {bearing}, {:.0} m along the ground, {:.0} m down",
+                        a.kind.name(),
+                        flat.length(),
+                        (-to.dot(up)).max(0.0)
+                    );
+                }
+                None => s.push_str("  Anomaly: nothing nearby\n"),
+            }
+            match &tool.scan {
+                Some(scan) => {
+                    for kind in planet::OreKind::ALL {
+                        match scan.get(kind) {
+                            Some(hit) => {
+                                let _ = writeln!(
+                                    s,
+                                    "  {:<10} {:>3.0}% at {:.0} m",
+                                    kind.name(),
+                                    hit.grade * 100.0,
+                                    hit.depth
+                                );
+                            }
+                            None => {
+                                let _ = writeln!(s, "  {:<10}   -", kind.name());
+                            }
+                        }
+                    }
+                }
+                None => s.push_str("  Point at the ground to scan beneath it\n"),
+            }
+        }
+        ToolMode::Build(kind) => {
+            let _ = writeln!(
+                s,
+                "[3-5] BUILD {}   click to place   {}",
+                kind.name(),
+                tool.last_action
+            );
+        }
+        ToolMode::Link => {
+            let step = if tool.link_from.is_some() {
+                "click the destination"
+            } else {
+                "click the source machine"
+            };
+            let _ = writeln!(s, "[6] CONVEYOR   {step}   {}", tool.last_action);
+        }
+    }
+    if !hover.0.is_empty() {
+        s.push_str(&hover.0);
+    }
     s.push_str("\nINVENTORY\n");
+    if stats.tailings > 0.5 {
+        let _ = writeln!(s, "  Drill tailings  {}", format_mass(stats.tailings));
+    }
     for res in Resource::ALL {
         let kg = inventory.0.get(res);
         if kg > 0.5 {
@@ -111,7 +217,8 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         LMB dig, RMB dump, wheel or [ ] tool size, F fly (Space/Ctrl up/down)",
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  X remove
+F fly (Space/Ctrl up/down)",
     );
     text.0 = s;
 }

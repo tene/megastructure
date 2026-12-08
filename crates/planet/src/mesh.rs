@@ -6,6 +6,7 @@
 //! that hangs down to hide cracks between neighbours at different levels.
 
 use crate::cube::{self, Face};
+use crate::deposits::SurfaceHints;
 use crate::geology::{Material, Ores};
 use crate::terrain::Planet;
 use glam::{DVec3, Vec3};
@@ -113,6 +114,8 @@ pub struct SurfaceInfo {
     pub depth: f32,
     /// Small-scale variation in -1..1, for texturing the ground.
     pub grain: f32,
+    /// Rust and frost on undug ground above shallow deposits.
+    pub hints: SurfaceHints,
 }
 
 /// A tile mesh in plain buffers, ready to hand to any renderer.
@@ -250,11 +253,17 @@ fn surface_info(planet: &Planet, face: Face, i: i32, j: i32, p: Vec3) -> Surface
     let ores = planet.spec.ores_at(p.normalize() * (r - 0.05), material);
     let grain = 0.6 * crate::noise::fbm(p / 4.0, planet.spec.seed ^ 0x51ab, 2)
         + 0.4 * crate::noise::gradient3(p / 0.9, planet.spec.seed ^ 0x77e1);
+    let hints = if material == Material::Regolith && cut < 0.01 {
+        planet.spec.surface_hints(dir, r)
+    } else {
+        SurfaceHints::default()
+    };
     SurfaceInfo {
         material,
         ores,
         depth: cut - fill,
         grain,
+        hints,
     }
 }
 
