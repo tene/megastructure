@@ -76,12 +76,17 @@ fn setup(mut commands: Commands) {
 fn goal_panel(
     planet: Res<PlanetRes>,
     progress: Query<&crate::progress::Progress>,
+    power: Query<&crate::power::PowerStats>,
     mut text: Query<&mut Text, With<GoalText>>,
 ) {
     let (Ok(p), Ok(mut text)) = (progress.single(), text.single_mut()) else {
         return;
     };
     let mut s = String::new();
+    if let Ok(power) = power.single() {
+        s.push_str(&crate::power::describe(power));
+        s.push('\n');
+    }
     crate::progress::describe(p, planet.core_mass(), &mut s);
     let s = s.trim_end();
     if text.0 != s {
@@ -303,7 +308,7 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler  P solar array
 R change recipe  X remove
 F fly (Space/Ctrl up/down)",
     );

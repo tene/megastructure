@@ -76,6 +76,7 @@ pub fn build_cost(kind: MachineKind) -> &'static [(Item, f64)] {
         MachineKind::Hub => &[(Item::Frame, 1_000.0)],
         MachineKind::Driver => &[(Item::Frame, 5_000.0), (Item::Actuator, 1_500.0)],
         MachineKind::Loop => &[(Item::Frame, 50_000.0), (Item::Actuator, 15_000.0)],
+        MachineKind::Solar => &[(Item::SolarPanel, 1_000.0)],
         MachineKind::Drill
         | MachineKind::Smelter
         | MachineKind::Assembler
@@ -235,12 +236,13 @@ fn launch(
     machines: Query<&Machine>,
     mut inventory: ResMut<Inventory>,
     mut progress: Query<&mut Progress, With<TeamStats>>,
+    grid: Res<crate::power::Grid>,
 ) {
     let Ok(mut p) = progress.single_mut() else {
         return;
     };
     let dt = time.delta_secs_f64();
-    let capacity: f64 = machines.iter().map(|m| launch_rate(m.kind)).sum();
+    let capacity: f64 = machines.iter().map(|m| launch_rate(m.kind)).sum::<f64>() * grid.speed;
     let have = inventory.0.get(Res_::CoreMetal);
     let kg = (capacity * dt).min(have);
     if kg > 0.0 {

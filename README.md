@@ -85,6 +85,34 @@ Point at it and press **R** to change recipe:
 A machine with several inputs keeps room for each, so a flood of one
 can't starve the others.
 
+## Power
+
+![A solar array beside the demo line](docs/images/solar.png)
+
+Every machine draws from one grid shared by the team. Your lander's
+radioisotope generator gives 2 MW, enough for a first drill, smelter and
+assembler. If machines want more than the grid has, every machine slows
+down by the same factor. The panel at the bottom right shows the grid.
+
+| Machine | Draws |
+| --- | --- |
+| Drill | 0.2 MW |
+| Assembler | 0.5 MW (while it has input) |
+| Smelter | 1 MW (while it has input) |
+| Swarm hub | 1.5 MW |
+| Mass driver | 10 MW (while there's core metal) |
+| Launch loop | 100 MW (while there's core metal) |
+
+**Solar arrays** (key P, 1 t of solar panels) give up to 2 MW with the sun
+overhead, less as it gets lower, and nothing on the far side, where the sun
+never rises: the moon keeps one face to the sun. To make panels:
+
+1. Drills now keep the **regolith** they dig, as well as ore.
+2. A smelter turns regolith into **silicon** (molten regolith
+   electrolysis: 1 kg of regolith gives 0.2 kg of silicon).
+3. An assembler makes **solar panels** from 1 kg of silicon and 1 kg of
+   frames (2 kg of panels).
+
 ## Robot swarms
 
 ![A swarm hub's robots working a new terraced pit](docs/images/swarm.png)

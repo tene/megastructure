@@ -28,10 +28,14 @@ pub enum Item {
     Frame,
     /// Motors and joints: iron and titanium.
     Actuator,
+    /// Loose surface dust; about a fifth of it is silicon.
+    Regolith,
+    Silicon,
+    SolarPanel,
 }
 
 impl Item {
-    pub const ALL: [Item; 8] = [
+    pub const ALL: [Item; 11] = [
         Item::IronOre,
         Item::Ilmenite,
         Item::WaterIce,
@@ -40,6 +44,9 @@ impl Item {
         Item::Water,
         Item::Frame,
         Item::Actuator,
+        Item::Regolith,
+        Item::Silicon,
+        Item::SolarPanel,
     ];
 
     pub fn name(self) -> &'static str {
@@ -52,6 +59,9 @@ impl Item {
             Item::Water => "Water",
             Item::Frame => "Iron frames",
             Item::Actuator => "Actuators",
+            Item::Regolith => "Regolith",
+            Item::Silicon => "Silicon",
+            Item::SolarPanel => "Solar panels",
         }
     }
 }
@@ -78,7 +88,7 @@ impl Recipe {
 /// Smelter recipes, one kg of ore per batch. Yields roughly follow the
 /// metal content of the ores (magnetite is ~70% iron, ilmenite ~30%
 /// titanium).
-pub const SMELTER_RECIPES: [Recipe; 3] = [
+pub const SMELTER_RECIPES: [Recipe; 4] = [
     Recipe {
         name: "Iron ingots",
         inputs: &[(Item::IronOre, 1.0)],
@@ -100,11 +110,19 @@ pub const SMELTER_RECIPES: [Recipe; 3] = [
         out: 1.0,
         rate: 600.0,
     },
+    // Molten regolith electrolysis: silicon (and oxygen) from plain dust.
+    Recipe {
+        name: "Silicon",
+        inputs: &[(Item::Regolith, 1.0)],
+        output: Item::Silicon,
+        out: 0.2,
+        rate: 300.0,
+    },
 ];
 
 /// Assembler recipes. An assembler makes one of these at a time, chosen by
 /// the player.
-pub const ASSEMBLER_RECIPES: [Recipe; 2] = [
+pub const ASSEMBLER_RECIPES: [Recipe; 3] = [
     Recipe {
         name: "Iron frames",
         inputs: &[(Item::IronIngot, 1.0)],
@@ -117,6 +135,13 @@ pub const ASSEMBLER_RECIPES: [Recipe; 2] = [
         inputs: &[(Item::IronIngot, 2.0), (Item::Titanium, 1.0)],
         output: Item::Actuator,
         out: 3.0,
+        rate: 20.0,
+    },
+    Recipe {
+        name: "Solar panels",
+        inputs: &[(Item::Silicon, 1.0), (Item::Frame, 1.0)],
+        output: Item::SolarPanel,
+        out: 2.0,
         rate: 20.0,
     },
 ];

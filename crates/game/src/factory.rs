@@ -109,6 +109,8 @@ pub enum MachineKind {
     Driver,
     /// A much bigger launcher (a Lofstrom launch loop).
     Loop,
+    /// Makes power while the sun is up.
+    Solar,
 }
 
 impl MachineKind {
@@ -121,19 +123,21 @@ impl MachineKind {
             MachineKind::Hub => "Swarm hub",
             MachineKind::Driver => "Mass driver",
             MachineKind::Loop => "Launch loop",
+            MachineKind::Solar => "Solar array",
         }
     }
 
-    /// The number key that picks it for building.
-    pub fn key(self) -> u8 {
+    /// The key that picks it for building.
+    pub fn key(self) -> char {
         match self {
-            MachineKind::Drill => 3,
-            MachineKind::Smelter => 4,
-            MachineKind::Assembler => 0,
-            MachineKind::Storage => 5,
-            MachineKind::Hub => 7,
-            MachineKind::Driver => 8,
-            MachineKind::Loop => 9,
+            MachineKind::Drill => '3',
+            MachineKind::Smelter => '4',
+            MachineKind::Assembler => '0',
+            MachineKind::Storage => '5',
+            MachineKind::Hub => '7',
+            MachineKind::Driver => '8',
+            MachineKind::Loop => '9',
+            MachineKind::Solar => 'P',
         }
     }
 }
@@ -206,7 +210,7 @@ struct Dressed;
 
 #[derive(Resource)]
 pub struct MachineAssets {
-    mats: [Handle<StandardMaterial>; 7],
+    mats: [Handle<StandardMaterial>; 8],
     cube: Handle<Mesh>,
     cylinder: Handle<Mesh>,
 }
@@ -234,6 +238,12 @@ fn setup_assets(
                 ..mat(Color::WHITE)
             }), // swarm violet
             materials.add(mat(Color::srgb(0.30, 0.55, 0.32))), // assembler green
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.08, 0.14, 0.4),
+                perceptual_roughness: 0.25,
+                metallic: 0.3,
+                ..default()
+            }), // solar blue
         ],
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         cylinder: meshes.add(Cylinder::new(0.5, 1.0)),
@@ -259,8 +269,9 @@ fn run_drills(
     mut stats: ResMut<FactoryStats>,
     mut drills: Query<(&Node, &mut Drill)>,
     mut edited: MessageWriter<TerrainEdited>,
+    grid: Res<crate::power::Grid>,
 ) {
-    let dt = time.delta_secs();
+    let dt = time.delta_secs() * grid.speed as f32;
     for (node, mut d) in &mut drills {
         d.timer -= dt;
         if d.timer > 0.0 {
@@ -290,7 +301,9 @@ fn run_drills(
         let mut best: Option<(Item, f64)> = None;
         for res in Resource::ALL {
             let kg = r.mined.get(res);
-            match ore_item(res) {
+            // Regolith is worth keeping too: it's ~20% silicon.
+            let keep = ore_item(res).or((res == Resource::Regolith).then_some(Item::Regolith));
+            match keep {
                 Some(item) => {
                     factory.inject(node.0, item, kg);
                     if kg > 0.0 && best.is_none_or(|(_, g)| kg / total > g) {
@@ -309,8 +322,8 @@ fn run_drills(
     }
 }
 
-fn tick_factory(time: Res<Time>, mut factory: ResMut<FactoryRes>) {
-    factory.tick(time.delta_secs_f64());
+fn tick_factory(time: Res<Time>, grid: Res<crate::power::Grid>, mut factory: ResMut<FactoryRes>) {
+    factory.tick(time.delta_secs_f64() * grid.speed);
 }
 
 fn surface_frame(pos: Vec3) -> Transform {
@@ -338,7 +351,7 @@ pub fn spawn_machine(
             factory.depot(&[Item::IronIngot, Item::Titanium], HUB_INPUT, HUB_HOPPER)
         }
         // Launchers draw core metal from the team inventory, not belts.
-        MachineKind::Driver | MachineKind::Loop => factory.storage(0.0),
+        MachineKind::Driver | MachineKind::Loop | MachineKind::Solar => factory.storage(0.0),
     };
     let mut e = commands.spawn((
         Machine { kind },
@@ -492,6 +505,28 @@ fn dress_machines(
                         Vec3::new(0.0, 6.9, 0.0),
                         Vec3::new(0.7, 0.4, 0.7),
                     ));
+                });
+            }
+            MachineKind::Solar => {
+                // A wide panel on a mast, turned to face the sun.
+                let frame = surface_frame(placed.pos());
+                let sun = frame.rotation.inverse() * crate::sky::SUN_DIR.normalize();
+                let sun = (sun + Vec3::Y * 0.2).normalize();
+                e.with_children(|c| {
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(0.0, 1.4, 0.0),
+                        Vec3::new(0.35, 2.8, 0.35),
+                    ));
+                    let mut panel = part(
+                        &assets.cube,
+                        7,
+                        Vec3::new(0.0, 3.0, 0.0),
+                        Vec3::new(6.0, 0.15, 4.0),
+                    );
+                    panel.2.rotation = Quat::from_rotation_arc(Vec3::Y, sun);
+                    c.spawn(panel);
                 });
             }
             MachineKind::Driver | MachineKind::Loop => {
@@ -685,7 +720,7 @@ fn publish_status(
     mut tick: Local<u32>,
     planet: Res<PlanetRes>,
     factory: Res<FactoryRes>,
-    mut machines: Query<(&Machine, &Node, Option<&Drill>, &mut MachineStatus)>,
+    mut machines: Query<(&Machine, &Placed, &Node, Option<&Drill>, &mut MachineStatus)>,
     mut conveyors: Query<(&ConveyorEdge, &mut ConveyorFlow)>,
 ) {
     *tick += 1;
@@ -708,9 +743,17 @@ fn publish_status(
     if !(*tick).is_multiple_of(5) {
         return;
     }
-    for (m, node, drill, mut status) in &mut machines {
+    for (m, placed, node, drill, mut status) in &mut machines {
         let mut s = String::new();
-        machine_status(&mut s, m.kind, node.0, drill, &planet, &factory);
+        machine_status(
+            &mut s,
+            m.kind,
+            placed.pos(),
+            node.0,
+            drill,
+            &planet,
+            &factory,
+        );
         if status.0 != s {
             status.0 = s;
         }
@@ -720,6 +763,7 @@ fn publish_status(
 fn machine_status(
     s: &mut String,
     kind: MachineKind,
+    pos: Vec3,
     id: NodeId,
     drill: Option<&Drill>,
     planet: &PlanetRes,
@@ -794,6 +838,21 @@ fn machine_status(
                 fmt_kg(node.input.total()),
                 fmt_kg(node.output.total())
             );
+        }
+        MachineKind::Solar => {
+            let out = crate::power::solar_output(pos);
+            let sun = pos.normalize().dot(crate::sky::SUN_DIR.normalize());
+            if out > 0.0 {
+                let _ = writeln!(
+                    s,
+                    "  Making {}: the sun is {:.0} degrees up",
+                    crate::power::format_watts(out),
+                    sun.asin().to_degrees()
+                );
+            } else {
+                s.push_str("  Dark: the sun never rises here. Build on the day side.\n");
+            }
+            return;
         }
         MachineKind::Driver | MachineKind::Loop => {
             let _ = writeln!(

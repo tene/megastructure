@@ -26,6 +26,7 @@ mod hud;
 mod net;
 mod palette;
 mod player;
+mod power;
 mod progress;
 mod sky;
 mod swarm;
@@ -74,6 +75,7 @@ fn main() -> AppExit {
             compass::CompassPlugin,
             core::CorePlugin,
             progress::ProgressPlugin,
+            power::PowerPlugin,
             sky::SkyPlugin,
         ))
         .add_systems(Startup, spawn_sun)
@@ -371,6 +373,14 @@ fn demo_factory(
             dir * r,
         ));
     }
+    // And a solar array beside the line.
+    factory::spawn_machine(
+        &mut commands,
+        &mut fac,
+        &planet,
+        factory::MachineKind::Solar,
+        (target + (side * 21.0 + target.cross(side) * 12.0) / r).normalize() * r,
+    );
     for w in placed.windows(2) {
         let (a, b) = (w[0], w[1]);
         if let Some(edge) = fac.connect(a.1, b.1, factory::CONVEYOR_CAPACITY) {
