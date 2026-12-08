@@ -16,6 +16,7 @@
 //! - `MEGA_SCREENSHOT`: save a screenshot to this path after the world has
 //!   loaded, then quit.
 
+mod compass;
 mod factory;
 mod hud;
 mod net;
@@ -64,6 +65,7 @@ fn main() -> AppExit {
             factory::FactoryPlugin,
             swarm::SwarmPlugin,
             hud::HudPlugin,
+            compass::CompassPlugin,
         ))
         .add_systems(Startup, spawn_sun)
         .add_systems(

@@ -35,7 +35,7 @@ fn setup(mut commands: Commands) {
         TextShadow::default(),
         Node {
             position_type: PositionType::Absolute,
-            top: px(12),
+            top: px(58),
             left: px(12),
             ..default()
         },

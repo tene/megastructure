@@ -385,10 +385,21 @@ fn start_search(mut commands: Commands, mut status: ResMut<NetStatus>) {
 
 fn poll_search(
     mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut waited: Local<f32>,
     search: Res<Search>,
     channels: Res<RepliconChannels>,
     id: Res<LocalId>,
+    mut status: ResMut<NetStatus>,
 ) {
+    *waited += time.delta_secs();
+    if *waited > 8.0 && !status.0.starts_with("Still") {
+        status.0 = format!(
+            "Still looking for a game on your network. Is someone hosting? You can also \
+             join directly with `join ADDRESS`, using the address on the host's screen. \
+             (The host also needs UDP {DISCOVERY_PORT} open.)"
+        );
+    }
     let found = search.0.lock().ok().and_then(|rx| rx.try_recv().ok());
     if let Some(addr) = found {
         commands.remove_resource::<Search>();
