@@ -5,16 +5,19 @@
 //!
 //! - [`cube`]: cube-sphere grid maths.
 //! - [`geology`]: layers, materials, ores and the planet's generating spec.
+//! - [`deposits`]: ore bodies placed from the seed, and their surface hints.
 //! - [`terrain`]: live planet state, digging, dumping, yields, mass, gravity.
 //! - [`mesh`]: level-of-detail tiles and mesh buffers.
 
 pub mod cube;
+pub mod deposits;
 pub mod geology;
 pub mod mesh;
 pub mod noise;
 pub mod terrain;
 
 pub use cube::Face;
+pub use deposits::{Deposit, OreKind, SurfaceHints};
 pub use geology::{Material, Ores, PlanetSpec, Resource};
 pub use mesh::{SurfaceInfo, TileId, TileMesh, build_tile_mesh, select_tiles};
-pub use terrain::{EditResult, Planet, Yield};
+pub use terrain::{EditResult, Planet, ScanHit, ScanResult, Yield};

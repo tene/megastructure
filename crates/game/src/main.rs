@@ -3,7 +3,8 @@
 //! Environment variables (handy for testing and screenshots):
 //! - `MEGA_SEED`: world seed (default 1234).
 //! - `MEGA_VIEW`: `walk` (default), `rim` (a pre-dug pit, seen from above)
-//!   or `orbit` (the whole moon).
+//!   `orbit` (the whole moon) or `prospect` (scanner out, above rust-stained
+//!   ground over a shallow iron deposit).
 //! - `MEGA_SCREENSHOT`: save a screenshot to this path after the world has
 //!   loaded, then quit.
 
@@ -92,6 +93,34 @@ fn setup(
                     let to_pit = pit - up * pit.dot(up);
                     p.forward = to_pit.normalize();
                 }
+            });
+        }
+        "prospect" => {
+            let target = planet
+                .spec
+                .deposits
+                .iter()
+                .filter(|d| d.kind == planet::OreKind::Iron && d.radius > 6.0)
+                // On the sunlit side.
+                .filter(|d| {
+                    d.centre
+                        .normalize()
+                        .dot(Vec3::new(0.8, 0.35, 0.5).normalize())
+                        > 0.3
+                })
+                .min_by(|a, b| a.top_depth.total_cmp(&b.top_depth))
+                .map(|d| d.centre.normalize())
+                .unwrap_or(SPAWN_DIR.normalize());
+            let side = target.any_orthonormal_vector();
+            let dir = (target + side * (35.0 / planet.spec.radius)).normalize();
+            spawn_player(&mut commands, &planet, dir, true, 14.0, -0.55);
+            commands.queue(move |world: &mut World| {
+                let mut q = world.query::<&mut Player>();
+                if let Ok(mut p) = q.single_mut(world) {
+                    let up = p.up();
+                    p.forward = (target - up * target.dot(up)).normalize();
+                }
+                world.resource_mut::<player::Tool>().mode = player::ToolMode::Scan;
             });
         }
         _ => spawn_player(&mut commands, &planet, SPAWN_DIR, false, 0.5, 0.0),

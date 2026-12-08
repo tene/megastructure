@@ -8,6 +8,7 @@
 //! surface is rubble. Undug samples store nothing.
 
 use crate::cube::{self, Face};
+use crate::deposits::OreKind;
 use crate::geology::{Material, PlanetSpec, Resource};
 use glam::{DVec3, Vec3};
 use std::collections::HashMap;
@@ -66,6 +67,27 @@ pub struct EditResult {
     /// rebuilding meshes.
     pub affected_dir: DVec3,
     pub affected_angle: f64,
+}
+
+/// The richest point a scan found for one kind of ore.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanHit {
+    pub grade: f32,
+    pub point: Vec3,
+    /// Distance below the scanned surface point, in metres.
+    pub depth: f32,
+}
+
+/// What a scan found, indexed by [`OreKind::index`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScanResult {
+    pub best: [Option<ScanHit>; 3],
+}
+
+impl ScanResult {
+    pub fn get(&self, kind: OreKind) -> Option<ScanHit> {
+        self.best[kind.index()]
+    }
 }
 
 pub struct Planet {
@@ -234,6 +256,49 @@ impl Planet {
             t = t1;
         }
         None
+    }
+
+    /// Prospecting scan: looks into the ground from surface point `surface`
+    /// along `dir`, in a cone about 20 degrees wide, up to `range` metres
+    /// deep, and reports the richest ore of each kind it passes through.
+    pub fn scan(&self, surface: Vec3, dir: Vec3, range: f32) -> ScanResult {
+        let dir = dir.normalize();
+        let side = dir.any_orthonormal_vector();
+        let side2 = dir.cross(side);
+        let mut rays = vec![dir];
+        for ring in [0.12f32, 0.24] {
+            for k in 0..6 {
+                let phi = k as f32 / 6.0 * std::f32::consts::TAU + ring * 10.0;
+                rays.push((dir + (side * phi.cos() + side2 * phi.sin()) * ring).normalize());
+            }
+        }
+        let mut res = ScanResult::default();
+        let steps = (range / 1.5).ceil() as usize;
+        for ray in rays {
+            for s in 1..=steps {
+                let t = s as f32 * range / steps as f32;
+                let p = surface + ray * t;
+                let Some(mat) = self.material_at_point(p) else {
+                    continue;
+                };
+                let ores = self.spec.ores_at(p, mat);
+                for (kind, grade) in [
+                    (OreKind::Iron, ores.iron),
+                    (OreKind::Ilmenite, ores.ilmenite),
+                    (OreKind::Ice, ores.ice),
+                ] {
+                    let slot = &mut res.best[kind.index()];
+                    if grade > 0.01 && slot.is_none_or(|h| grade > h.grade) {
+                        *slot = Some(ScanHit {
+                            grade,
+                            point: p,
+                            depth: t,
+                        });
+                    }
+                }
+            }
+        }
+        res
     }
 
     /// Every grid sample within `angle` radians of `centre`, as
@@ -751,6 +816,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn scanner_finds_a_known_deposit() {
+        let p = moon();
+        let d = p
+            .spec
+            .deposits
+            .iter()
+            .find(|d| d.kind == OreKind::Iron && d.radius > 20.0 && d.top_depth < 60.0)
+            .expect("an iron body")
+            .clone();
+        let up = d.centre.normalize();
+        let surface = up * p.height_at_dir(up.as_dvec3());
+        let depth_to_centre = (surface - d.centre).length();
+        let res = p.scan(surface, -up, depth_to_centre + 10.0);
+        let hit = res.get(OreKind::Iron).expect("iron found");
+        assert!(hit.grade > 0.5 * d.grade, "{hit:?} vs {d:?}");
+        // Scanning away from the deposit finds nothing there.
+        let away = (up + up.any_orthonormal_vector() * 0.6).normalize();
+        let s2 = away * p.height_at_dir(away.as_dvec3());
+        let far = p.scan(s2, -away, 10.0);
+        assert!(
+            far.get(OreKind::Iron)
+                .is_none_or(|h| h.point.distance(d.centre) > d.radius)
+        );
     }
 
     #[test]

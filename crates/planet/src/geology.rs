@@ -6,7 +6,8 @@
 //! inside those layers, so deposits really are three-dimensional and are found
 //! by digging, but nothing about them is stored until something is dug.
 
-use crate::noise::{fbm, smoothstep};
+use crate::deposits::{self, Deposit, OreKind, SurfaceHints};
+use crate::noise::fbm;
 use glam::{DVec3, Vec3};
 
 /// A rock layer or deposited material.
@@ -146,6 +147,8 @@ pub struct PlanetSpec {
     /// constant that gives this value, and gravity then falls as mass is
     /// removed.
     pub surface_gravity: f32,
+    /// Ore deposits, placed from the seed by [`PlanetSpec::with_deposits`].
+    pub deposits: Vec<Deposit>,
 }
 
 impl PlanetSpec {
@@ -159,7 +162,22 @@ impl PlanetSpec {
             core_radius: 300.0,
             grid_n: 4096,
             surface_gravity: 3.0,
+            deposits: Vec::new(),
         }
+        .with_deposits()
+    }
+
+    /// Places this planet's ore deposits from its seed (replacing any).
+    pub fn with_deposits(mut self) -> Self {
+        self.deposits = Vec::new();
+        let d = deposits::generate(self.sub_seed(30), self.radius, |dir| self.base_height(dir));
+        self.deposits = d;
+        self
+    }
+
+    /// Rust and frost hints on undug ground in direction `dir`.
+    pub fn surface_hints(&self, dir: DVec3, surface_r: f32) -> SurfaceHints {
+        deposits::surface_hints(&self.deposits, dir.as_vec3(), surface_r)
     }
 
     fn sub_seed(&self, k: u32) -> u32 {
@@ -247,33 +265,31 @@ impl PlanetSpec {
     }
 
     /// Ore fractions at world point `p` (planet-centred) of material `m`.
+    /// Each kind of ore only occurs in the host rocks that make sense for it.
     pub fn ores_at(&self, p: Vec3, m: Material) -> Ores {
-        let mut o = Ores::default();
-        match m {
-            Material::Basalt => {
-                let n = fbm(p / 18.0, self.sub_seed(20), 3);
-                o.ilmenite = 0.35 * smoothstep(0.15, 0.4, n);
-                let v = fbm(p / 9.0, self.sub_seed(21), 3);
-                o.iron = 0.5 * smoothstep(0.32, 0.5, v);
+        let hosts = |k: OreKind| match k {
+            OreKind::Iron => matches!(
+                m,
+                Material::Anorthosite | Material::Basalt | Material::Mantle
+            ),
+            OreKind::Ilmenite => m == Material::Basalt,
+            OreKind::Ice => matches!(m, Material::Regolith | Material::Anorthosite),
+        };
+        let mut g = [0.0f32; 3];
+        for d in &self.deposits {
+            if hosts(d.kind) {
+                g[d.kind.index()] += d.grade_at(p);
             }
-            Material::Anorthosite => {
-                let v = fbm(p / 9.0, self.sub_seed(21), 3);
-                o.iron = 0.4 * smoothstep(0.38, 0.55, v);
-            }
-            Material::Regolith => {
-                // Ice survives in cold, shadowed polar ground.
-                let lat = (p.y / p.length()).abs();
-                let polar = smoothstep(0.75, 0.9, lat);
-                let n = fbm(p / 12.0, self.sub_seed(22), 3);
-                o.ice = 0.45 * polar * smoothstep(0.0, 0.3, n);
-            }
-            Material::Mantle => {
-                let v = fbm(p / 14.0, self.sub_seed(23), 3);
-                o.iron = 0.3 * smoothstep(0.3, 0.5, v);
-            }
-            Material::Core | Material::Rubble => {}
         }
-        o
+        let total: f32 = g.iter().sum();
+        if total > 0.9 {
+            g.iter_mut().for_each(|x| *x *= 0.9 / total);
+        }
+        Ores {
+            iron: g[0],
+            ilmenite: g[1],
+            ice: g[2],
+        }
     }
 }
 

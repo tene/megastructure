@@ -17,6 +17,17 @@ pub fn material_color(m: Material) -> Color {
 pub const IRON: Color = Color::srgb(0.72, 0.26, 0.12);
 pub const ILMENITE: Color = Color::srgb(0.16, 0.24, 0.48);
 pub const ICE: Color = Color::srgb(0.70, 0.92, 1.0);
+/// Iron-oxide staining on ground above shallow iron (a gossan).
+pub const RUST: Color = Color::srgb(0.66, 0.34, 0.17);
+pub const FROST: Color = Color::srgb(0.88, 0.95, 1.0);
+
+pub fn ore_color(kind: planet::OreKind) -> Color {
+    match kind {
+        planet::OreKind::Iron => IRON,
+        planet::OreKind::Ilmenite => ILMENITE,
+        planet::OreKind::Ice => ICE,
+    }
+}
 
 /// Vertex colour (linear RGBA) for a surface sample.
 pub fn surface_color(s: &SurfaceInfo) -> [f32; 4] {
@@ -29,7 +40,10 @@ pub fn surface_color(s: &SurfaceInfo) -> [f32; 4] {
     ];
     let (frac, ore_color) = ores.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     let t = (frac * 2.2).min(0.85);
-    let c = base.mix(&ore_color.to_linear(), t);
+    let c = base
+        .mix(&ore_color.to_linear(), t)
+        .mix(&RUST.to_linear(), s.hints.rust * 0.7)
+        .mix(&FROST.to_linear(), s.hints.frost * 0.8);
     let shade = 1.0 + 0.22 * s.grain;
     [c.red * shade, c.green * shade, c.blue * shade, 1.0]
 }

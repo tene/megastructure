@@ -8,7 +8,7 @@ use crate::terrain::{LodFocus, PlanetRes, TerrainEdited};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use planet::{Material, Resource, Yield};
+use planet::{Material, Resource, ScanResult, Yield};
 
 pub const EYE_HEIGHT: f32 = 1.7;
 const WALK_SPEED: f32 = 5.0;
@@ -20,6 +20,8 @@ const MOUSE_SENSITIVITY: f32 = 0.0025;
 const HAND_REACH: f32 = 12.0;
 const FLY_REACH: f32 = 600.0;
 const DIG_INTERVAL: f32 = 0.15;
+/// How deep the handheld scanner sees. Upgrades will raise this.
+pub const SCAN_RANGE: f32 = 40.0;
 
 pub struct PlayerPlugin;
 
@@ -27,6 +29,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Inventory>()
             .init_resource::<Tool>()
+            .add_systems(Startup, gizmos_on_top)
             .add_systems(
                 Update,
                 (
@@ -46,8 +49,17 @@ impl Plugin for PlayerPlugin {
 #[derive(Resource, Default)]
 pub struct Inventory(pub Yield);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolMode {
+    Dig,
+    Scan,
+}
+
 #[derive(Resource)]
 pub struct Tool {
+    pub mode: ToolMode,
+    /// Latest scanner reading, while scanning.
+    pub scan: Option<ScanResult>,
     pub radius: f32,
     cooldown: f32,
     /// Where the tool is pointing, if at the ground.
@@ -60,6 +72,8 @@ pub struct Tool {
 impl Default for Tool {
     fn default() -> Self {
         Self {
+            mode: ToolMode::Dig,
+            scan: None,
             radius: 3.0,
             cooldown: 0.0,
             target: None,
@@ -191,6 +205,12 @@ fn adjust_tool(
     if keys.just_pressed(KeyCode::BracketLeft) || keys.just_pressed(KeyCode::Minus) {
         steps -= 1;
     }
+    if keys.just_pressed(KeyCode::Digit1) {
+        tool.mode = ToolMode::Dig;
+    }
+    if keys.just_pressed(KeyCode::Digit2) {
+        tool.mode = ToolMode::Scan;
+    }
     if steps != 0 {
         tool.radius = (tool.radius * 1.25f32.powi(steps)).clamp(0.5, 80.0);
     }
@@ -283,6 +303,13 @@ fn use_tool(
         .target
         .and_then(|t| planet.material_at_point(t - t.normalize() * 0.05));
     tool.cooldown -= time.delta_secs();
+    tool.scan = match (tool.mode, tool.target) {
+        (ToolMode::Scan, Some(t)) => Some(planet.scan(t, p.look_dir(), SCAN_RANGE)),
+        _ => None,
+    };
+    if tool.mode != ToolMode::Dig {
+        return;
+    }
 
     if !cursor_grabbed(&cursor) {
         return;
@@ -322,7 +349,25 @@ fn use_tool(
     }
 }
 
+/// Draw tool markers and scanner hits through the terrain.
+fn gizmos_on_top(mut store: ResMut<GizmoConfigStore>) {
+    store.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = -1.0;
+}
+
 fn draw_target(tool: Res<Tool>, mut gizmos: Gizmos) {
+    if let Some(scan) = &tool.scan {
+        for kind in planet::OreKind::ALL {
+            if let Some(hit) = scan.get(kind) {
+                let c = crate::palette::ore_color(kind);
+                gizmos.sphere(
+                    Isometry3d::from_translation(hit.point),
+                    0.3 + 2.0 * hit.grade,
+                    c,
+                );
+            }
+        }
+        return;
+    }
     if let Some(t) = tool.target {
         let up = t.normalize();
         let iso = Isometry3d::new(t + up * 0.05, Quat::from_rotation_arc(Vec3::Z, up));
