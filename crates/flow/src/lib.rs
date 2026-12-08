@@ -128,6 +128,9 @@ pub enum NodeKind {
     Converter { recipes: Vec<Recipe> },
     /// One shared inventory that conveyors can both fill and drain.
     Storage,
+    /// Takes in only the listed items (kept in its input, for the game to
+    /// use) and offers what is injected into its output (a swarm hub).
+    Depot { accepts: Vec<Item> },
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +171,7 @@ impl Node {
             NodeKind::Source => false,
             NodeKind::Storage => true,
             NodeKind::Converter { recipes } => recipes.iter().any(|r| r.input == item),
+            NodeKind::Depot { accepts } => accepts.contains(&item),
         }
     }
 }
@@ -228,6 +232,16 @@ impl Factory {
             },
             2000.0,
             2000.0,
+        )
+    }
+
+    pub fn depot(&mut self, accepts: &[Item], input: f64, output: f64) -> NodeId {
+        self.add_node(
+            NodeKind::Depot {
+                accepts: accepts.to_vec(),
+            },
+            input,
+            output,
         )
     }
 
@@ -430,6 +444,27 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn depots_take_only_what_they_accept_and_offer_their_output() {
+        let mut f = Factory::new();
+        let smelter = f.smelter();
+        let hub = f.depot(&[Item::Titanium], 1000.0, 1000.0);
+        let silo = f.storage(1e6);
+        f.connect(smelter, hub, 100.0).unwrap();
+        f.connect(hub, silo, 100.0).unwrap();
+        f.node_mut(smelter)
+            .unwrap()
+            .output
+            .add(Item::Titanium, 50.0);
+        f.node_mut(smelter).unwrap().output.add(Item::Water, 50.0);
+        f.inject(hub, Item::IronOre, 30.0);
+        run(&mut f, 5.0, |_| {});
+        let h = f.node(hub).unwrap();
+        assert!((h.input.get(Item::Titanium) - 50.0).abs() < 1e-6);
+        assert_eq!(h.input.get(Item::Water), 0.0);
+        assert!((f.node(silo).unwrap().input.get(Item::IronOre) - 30.0).abs() < 1e-6);
+    }
+
     #[test]
     fn stock_take_is_clamped() {
         let mut s = Stock::default();

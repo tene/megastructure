@@ -292,13 +292,20 @@ fn demo_factory(
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
     if view == "swarm" || view == "core" || view == "dyson" {
         let dir = SPAWN_DIR.normalize();
-        factory::spawn_machine(
+        let (_, hub) = factory::spawn_machine(
             &mut commands,
             &mut fac,
             &planet,
             factory::MachineKind::Hub,
             dir * planet.spec.radius,
         );
+        if std::env::var("MEGA_TEST").as_deref() == Ok("upgrade") {
+            // As if belted in: enough for a few upgrade levels.
+            if let Some(n) = fac.node_mut(hub) {
+                n.input.add(flow::Item::IronIngot, 20_000.0);
+                n.input.add(flow::Item::Titanium, 5_000.0);
+            }
+        }
         if view != "swarm" {
             // A mass driver on the rim, ready to launch what the swarm pumps.
             let side = dir.any_orthonormal_vector();

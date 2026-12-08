@@ -70,6 +70,58 @@ pub const MILESTONES: [Milestone; 5] = [
     },
 ];
 
+/// What a machine costs to build, taken from the storage silos.
+pub fn build_cost(kind: MachineKind) -> &'static [(Item, f64)] {
+    match kind {
+        MachineKind::Hub => &[(Item::IronIngot, 1_000.0)],
+        MachineKind::Driver => &[(Item::IronIngot, 10_000.0), (Item::Titanium, 1_000.0)],
+        MachineKind::Loop => &[(Item::IronIngot, 100_000.0), (Item::Titanium, 20_000.0)],
+        MachineKind::Drill | MachineKind::Smelter | MachineKind::Storage => &[],
+    }
+}
+
+/// "1.0 t Iron ingots + 1.0 t Titanium", or "free".
+pub fn cost_text(kind: MachineKind) -> String {
+    let cost = build_cost(kind);
+    if cost.is_empty() {
+        return "free".into();
+    }
+    cost.iter()
+        .map(|&(item, kg)| format!("{} {}", crate::player::format_mass(kg), item.name()))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// Host: how much of `item` the storage silos hold.
+pub fn silo_amount(factory: &FactoryRes, silos: &Query<(&Machine, &Node)>, item: Item) -> f64 {
+    silos
+        .iter()
+        .filter(|(m, _)| m.kind == MachineKind::Storage)
+        .filter_map(|(_, n)| factory.node(n.0))
+        .map(|n| n.input.get(item))
+        .sum()
+}
+
+/// Host: takes up to `kg` of `item` from the storage silos; returns how
+/// much it got.
+pub fn take_from_silos(
+    factory: &mut FactoryRes,
+    silos: &Query<(&Machine, &Node)>,
+    item: Item,
+    kg: f64,
+) -> f64 {
+    let mut got = 0.0;
+    for (m, node) in silos {
+        if m.kind != MachineKind::Storage || got >= kg {
+            continue;
+        }
+        if let Some(n) = factory.node_mut(node.0) {
+            got += n.input.take(item, kg - got);
+        }
+    }
+    got
+}
+
 /// Core metal a launcher can throw, kg/s.
 pub fn launch_rate(kind: MachineKind) -> f64 {
     match kind {
@@ -213,16 +265,7 @@ fn pay_milestones(
     };
     let mut next = p.clone();
     let reached = next.advance(planet.core_mass(), |item, kg| {
-        let mut got = 0.0;
-        for (m, node) in &silos {
-            if m.kind != MachineKind::Storage || got >= kg {
-                continue;
-            }
-            if let Some(n) = factory.node_mut(node.0) {
-                got += n.input.take(item, kg - got);
-            }
-        }
-        got
+        take_from_silos(&mut factory, &silos, item, kg)
     });
     if next != *p {
         *p = next;

@@ -91,6 +91,25 @@ terraced walls), not sample by sample, so it can be any size.
 `MEGA_VIEW=swarm` starts above a new hub. `MEGA_TIME_SCALE=10` runs the
 world ten times faster.
 
+### Growing a swarm
+
+Belt **iron ingots** and **titanium** into a hub to upgrade its colony. A
+smelter fed from the hub's own ore hopper closes the loop.
+
+- **Robot fabricators** (iron ingots): each level packs 50% more robots
+  into the same pit.
+- **Titanium cutters** (titanium): each level digs 60% faster.
+
+Each has 8 levels, and each level costs 2.5 times the last, starting at
+2 t of ingots or 500 kg of titanium. Upgrades compound, so a well-fed
+swarm reaches the core many times sooner. Point at a hub to see its
+levels and what the next one needs.
+
+Bigger machines cost materials from the storage silos: a swarm hub costs
+1 t of iron ingots, a mass driver 10 t of ingots and 1 t of titanium, and
+a launch loop 100 t of ingots and 20 t of titanium. The build line shows
+the cost.
+
 ## The molten core
 
 ![A swarm pit that has reached the core, pumping melt](docs/images/core.png)

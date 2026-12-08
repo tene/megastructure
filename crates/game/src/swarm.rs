@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use planet::Resource;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
-use swarm::{Colony, Params};
+use swarm::{Colony, Params, Upgrade, Upgrades};
 
 /// Robots that come with a new hub.
 const SEED_ROBOTS: u64 = 8;
@@ -66,12 +66,16 @@ pub struct ColonyView {
     pub centre: [f32; 3],
     /// The planet excavation this colony digs.
     pub excavation: u32,
+    /// Upgrade levels and what's paid toward the next, by [`Upgrade`].
+    pub upgrades: [u8; 2],
+    pub paid: [f32; 2],
 }
 
 /// Host only: the colony itself.
 #[derive(Component)]
 struct ColonyState {
     colony: Colony,
+    upgrades: Upgrades,
     excavation: u32,
     centre: DVec3,
     /// Ground radius where the hub was built.
@@ -98,6 +102,7 @@ fn init_hubs(
         next.0 += 1;
         let state = ColonyState {
             colony: Colony::new(Params::default(), SEED_ROBOTS),
+            upgrades: Upgrades::default(),
             excavation: id,
             centre: pos.normalize().as_dvec3(),
             top: pos.length(),
@@ -123,6 +128,16 @@ fn view_of(s: &ColonyState) -> ColonyView {
         done: c.done,
         centre: s.centre.as_vec3().into(),
         excavation: s.excavation,
+        upgrades: s.upgrades.level,
+        paid: s.upgrades.paid.map(|p| p as f32),
+    }
+}
+
+/// The material that buys an upgrade.
+pub fn upgrade_item(u: Upgrade) -> flow::Item {
+    match u {
+        Upgrade::Cutters => flow::Item::Titanium,
+        Upgrade::Fabricators => flow::Item::IronIngot,
     }
 }
 
@@ -142,6 +157,27 @@ fn run_colonies(
     let dt = time.delta_secs();
     for (mut s, mut view, node) in &mut colonies {
         let s = &mut *s;
+        // Spend what's been belted into the hub on upgrades.
+        if let Some(n) = factory.node_mut(node.0) {
+            let before = s.upgrades.level;
+            for u in Upgrade::ALL {
+                let item = upgrade_item(u);
+                let used = s.upgrades.pay(u, n.input.get(item));
+                n.input.take(item, used);
+            }
+            if s.upgrades.level != before {
+                s.colony.params = s.upgrades.apply(Params::default());
+                for u in Upgrade::ALL {
+                    if s.upgrades.level[u.index()] != before[u.index()] {
+                        info!(
+                            "Hub upgraded: {} level {}",
+                            u.name(),
+                            s.upgrades.level[u.index()]
+                        );
+                    }
+                }
+            }
+        }
         s.colony.step(dt as f64);
         s.timer -= dt;
         if s.timer > 0.0 {
@@ -247,6 +283,23 @@ pub fn describe(v: &ColonyView, s: &mut String) {
         crate::player::format_mass(v.dig_rate)
     );
     let _ = writeln!(s, "  Dug so far {}", crate::player::format_mass(v.dug));
+    let fmt = crate::player::format_mass;
+    for u in Upgrade::ALL {
+        let level = v.upgrades[u.index()];
+        let _ = write!(s, "  {} {level}/{}", u.name(), Upgrade::MAX_LEVEL);
+        match u.cost(level) {
+            Some(cost) => {
+                let _ = writeln!(
+                    s,
+                    ": belt in {} for the next ({} / {})",
+                    upgrade_item(u).name(),
+                    fmt(v.paid[u.index()] as f64),
+                    fmt(cost)
+                );
+            }
+            None => s.push_str(": maxed\n"),
+        }
+    }
 }
 
 /// A count with thousands separators.

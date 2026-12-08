@@ -164,9 +164,112 @@ impl Colony {
     }
 }
 
+/// Ways to grow a colony with the player's materials, bought level by
+/// level at the hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    /// Titanium cutting heads: each level digs 60% faster.
+    Cutters,
+    /// More fabricators turning iron ingots into robots: each level packs
+    /// 50% more robots into the same pit.
+    Fabricators,
+}
+
+impl Upgrade {
+    pub const ALL: [Upgrade; 2] = [Upgrade::Cutters, Upgrade::Fabricators];
+    pub const MAX_LEVEL: u8 = 8;
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Upgrade::Cutters => "Titanium cutters",
+            Upgrade::Fabricators => "Robot fabricators",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// What the next level costs, kg of its material, or None at the top.
+    pub fn cost(self, level: u8) -> Option<f64> {
+        if level >= Self::MAX_LEVEL {
+            return None;
+        }
+        let base = match self {
+            Upgrade::Cutters => 500.0,
+            Upgrade::Fabricators => 2_000.0,
+        };
+        Some(base * 2.5f64.powi(level as i32))
+    }
+
+    /// Multiplier one level gives.
+    fn factor(self) -> f64 {
+        match self {
+            Upgrade::Cutters => 1.6,
+            Upgrade::Fabricators => 1.5,
+        }
+    }
+}
+
+/// A colony's upgrade levels, and what's been paid toward the next ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Upgrades {
+    pub level: [u8; 2],
+    pub paid: [f64; 2],
+}
+
+impl Upgrades {
+    /// Puts up to `kg` toward `u`, buying levels as they're paid for.
+    /// Returns how much was used.
+    pub fn pay(&mut self, u: Upgrade, kg: f64) -> f64 {
+        let i = u.index();
+        let mut used = 0.0;
+        while let Some(cost) = u.cost(self.level[i]) {
+            let put = (cost - self.paid[i]).min(kg - used).max(0.0);
+            self.paid[i] += put;
+            used += put;
+            if self.paid[i] + 1e-9 < cost {
+                break;
+            }
+            self.level[i] += 1;
+            self.paid[i] = 0.0;
+        }
+        used
+    }
+
+    /// `base` with these upgrades applied.
+    pub fn apply(&self, base: Params) -> Params {
+        let f = |u: Upgrade| u.factor().powi(self.level[u.index()] as i32);
+        Params {
+            dig_rate: base.dig_rate * f(Upgrade::Cutters),
+            density: base.density * f(Upgrade::Fabricators),
+            ..base
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_are_paid_bit_by_bit_and_compound() {
+        let mut u = Upgrades::default();
+        assert_eq!(u.pay(Upgrade::Cutters, 300.0), 300.0);
+        assert_eq!(u.level[0], 0);
+        // 200 finishes level 1, 1250 buys level 2, the rest goes on.
+        assert_eq!(u.pay(Upgrade::Cutters, 2_000.0), 2_000.0);
+        assert_eq!(u.level[0], 2);
+        assert!((u.paid[0] - 550.0).abs() < 1e-9);
+        let p = u.apply(Params::default());
+        assert!((p.dig_rate - 50.0 * 1.6 * 1.6).abs() < 1e-9);
+        assert_eq!(p.density, Params::default().density);
+        // Maxed out: nothing more is taken.
+        let mut u = Upgrades::default();
+        u.pay(Upgrade::Fabricators, 1e12);
+        assert_eq!(u.level[1], Upgrade::MAX_LEVEL);
+        assert_eq!(u.pay(Upgrade::Fabricators, 10.0), 0.0);
+    }
 
     #[test]
     fn swarm_grows_exponentially_while_it_has_room() {

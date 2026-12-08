@@ -30,6 +30,8 @@ const DRILL_HOPPER: f64 = 20_000.0;
 const STORAGE_CAPACITY: f64 = 5.0e6;
 /// Ore a swarm hub holds for the factory, kg.
 pub const HUB_HOPPER: f64 = 200_000.0;
+/// What a hub holds of upgrade materials waiting to be spent, kg.
+const HUB_INPUT: f64 = 50_000.0;
 /// Machines are picked within this distance of their centre.
 const PICK_RADIUS: f32 = 3.0;
 /// Height of conveyor attachment points above a machine's base.
@@ -322,7 +324,10 @@ pub fn spawn_machine(
         MachineKind::Drill => factory.source(DRILL_HOPPER),
         MachineKind::Smelter => factory.smelter(),
         MachineKind::Storage => factory.storage(STORAGE_CAPACITY),
-        MachineKind::Hub => factory.source(HUB_HOPPER),
+        // Ore out; ingots and titanium in, for upgrades.
+        MachineKind::Hub => {
+            factory.depot(&[Item::IronIngot, Item::Titanium], HUB_INPUT, HUB_HOPPER)
+        }
         // Launchers draw core metal from the team inventory, not belts.
         MachineKind::Driver | MachineKind::Loop => factory.storage(0.0),
     };
@@ -697,6 +702,9 @@ fn machine_status(
                 fmt_kg(node.output.total()),
                 fmt_kg(HUB_HOPPER)
             );
+            for (item, kg) in node.input.iter() {
+                let _ = writeln!(s, "  Waiting to spend: {} {}", fmt_kg(kg), item.name());
+            }
         }
         MachineKind::Drill => {
             if let Some(d) = drill {
@@ -869,15 +877,30 @@ fn on_build(
     mut factory: ResMut<FactoryRes>,
     planet: Option<Res<PlanetRes>>,
     machines: Query<&Placed, With<Machine>>,
+    silos: Query<(&Machine, &Node)>,
     progress: Query<&Progress>,
 ) {
     let Some(planet) = planet else { return };
     let target = Vec3::from(req.point);
     let clear = machines.iter().all(|p| p.pos().distance(target) > 5.5);
     let unlocked = progress.single().is_ok_and(|p| p.unlocked(req.kind));
+    let cost = crate::progress::build_cost(req.kind);
+    let short = cost
+        .iter()
+        .find(|&&(item, kg)| crate::progress::silo_amount(&factory, &silos, item) < kg);
     let text = if !unlocked {
         format!("{} is locked: see GOAL", req.kind.name())
+    } else if let Some(&(item, kg)) = short {
+        format!(
+            "Needs {} {} in silos (have {})",
+            fmt_kg(kg),
+            item.name(),
+            fmt_kg(crate::progress::silo_amount(&factory, &silos, item))
+        )
     } else if clear {
+        for &(item, kg) in cost {
+            crate::progress::take_from_silos(&mut factory, &silos, item, kg);
+        }
         spawn_machine(&mut commands, &mut factory, &planet, req.kind, target);
         format!("Built {}", req.kind.name())
     } else {
