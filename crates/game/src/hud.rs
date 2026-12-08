@@ -69,6 +69,7 @@ fn update(
     tool: Res<Tool>,
     team: Query<&TeamStats>,
     avatars: Query<&Avatar>,
+    colonies: Query<&crate::swarm::ColonyView>,
     net: Res<NetStatus>,
     mut text: Query<&mut Text, With<HudText>>,
     diagnostics: Res<DiagnosticsStore>,
@@ -229,6 +230,20 @@ fn update(
     if !hover.0.is_empty() {
         s.push_str(&hover.0);
     }
+    let robots: u64 = colonies.iter().map(|c| c.robots).sum();
+    if robots > 0 {
+        let _ = writeln!(
+            s,
+            "\nSWARM  {} robots in {} pit{}",
+            crate::swarm::count(robots),
+            colonies.iter().count(),
+            if colonies.iter().count() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        );
+    }
     s.push_str("\nTEAM INVENTORY\n");
     let team = team.single().cloned().unwrap_or_default();
     if team.tailings > 0.5 {
@@ -242,7 +257,7 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  X remove
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  X remove
 F fly (Space/Ctrl up/down)",
     );
     text.0 = s;

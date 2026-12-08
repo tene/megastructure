@@ -26,8 +26,8 @@ use bevy_replicon::prelude::*;
 use bevy_replicon_renet::{
     RenetChannelsExt, RenetClient, RenetServer, RepliconRenetPlugins,
     netcode::{
-        ClientAuthentication, NetcodeClientTransport, NetcodeServerTransport, ServerAuthentication,
-        ServerConfig,
+        ClientAuthentication, NetcodeClientTransport, NetcodeErrorEvent, NetcodeServerTransport,
+        ServerAuthentication, ServerConfig,
     },
     renet::ConnectionConfig,
 };
@@ -227,6 +227,7 @@ impl Plugin for NetPlugin {
             .replicate::<ConveyorFlow>()
             .replicate::<Avatar>()
             .replicate::<TeamStats>()
+            .replicate::<crate::swarm::ColonyView>()
             .add_client_message::<Pose>(Channel::Unreliable)
             .add_client_event::<DigRequest>(Channel::Ordered)
             .add_client_event::<BuildRequest>(Channel::Ordered)
@@ -238,7 +239,8 @@ impl Plugin for NetPlugin {
             .init_resource::<Peers>()
             .add_observer(show_action_result)
             .add_observer(on_client_authorized)
-            .add_observer(on_client_left);
+            .add_observer(on_client_left)
+            .add_observer(on_netcode_error);
 
         let launch = self.launch;
         let seed = self.seed;
@@ -428,6 +430,40 @@ fn connect(mut commands: Commands, channels: &RepliconChannels, addr: SocketAddr
         }
         Err(e) => commands.insert_resource(NetStatus(format!("Can't join {addr}: {e}"))),
     }
+}
+
+/// Player: explains why joining failed, in words that point at the fix.
+fn on_netcode_error(
+    err: On<NetcodeErrorEvent>,
+    mut commands: Commands,
+    host: Option<Res<HostAddr>>,
+    mut status: ResMut<NetStatus>,
+) {
+    // The connection is over: stop the transport so it doesn't keep
+    // failing every frame.
+    commands.remove_resource::<RenetClient>();
+    commands.remove_resource::<NetcodeClientTransport>();
+    let addr = host.map_or("the host".into(), |h| h.0.to_string());
+    let text = err.0.to_string();
+    status.0 = if text.contains("no more servers") || text.contains("timed out") {
+        // Never heard back. On macOS this is nearly always Local Network
+        // privacy (the terminal running the game must be allowed); else a
+        // firewall dropping UDP.
+        format!(
+            "Couldn't reach {addr}. On macOS, allow your terminal app in System Settings > \
+             Privacy & Security > Local Network on both computers, and allow megastructure \
+             incoming connections in both computers' firewalls (UDP {GAME_PORT}-{DISCOVERY_PORT})."
+        )
+    } else if text.contains("No route to host") || text.contains("os error 65") {
+        format!(
+            "Can't send to {addr} ({text}). On macOS, allow your terminal app in System \
+             Settings > Privacy & Security > Local Network, quit and reopen it, and run \
+             the game outside tmux or screen."
+        )
+    } else {
+        format!("Network error with {addr}: {text}")
+    };
+    warn!("{}", status.0);
 }
 
 fn client_status(

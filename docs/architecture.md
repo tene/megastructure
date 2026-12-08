@@ -6,13 +6,17 @@ Key decisions:
 
 - **Rust and Bevy**, with Bevy pinned to an exact version and upgraded on
   purpose. The simulation runs in Bevy's ECS. Only the heavy maths lives in
-  Bevy-free crates (`planet` now; later `flow`, `swarm`, `orbit`, `content`),
+  Bevy-free crates (`planet`, `flow`, `swarm` now; later `orbit`, `content`),
   so it can be tested on its own and engine upgrades rarely touch it.
 - **No voxels.** Planets are cube-sphere heightfields with layered geology.
   Mining happens from the surface down in terraced pits. Each edited sample
   stores `cut` (metres removed below the original surface) and `fill` (rubble
   dumped on top); untouched ground is regenerated from the world seed. Ore
   bodies are 3D noise fields sampled along each dug column.
+- **Swarm pits.** Pits too big to store per sample are excavations: a
+  floor and terraced walls described by a few numbers. The surface is the
+  lower of the sample edits and every excavation. Their mass is integrated
+  on a sparser grid. Swarm colonies are counted, not simulated per robot.
 - **Molten phase (later).** Once the core is exposed, the heightfield is
   retired and the planet becomes a sphere driven by a mass and heat model.
 - **Mass and gravity.** Mass removed is integrated exactly per layer. Small

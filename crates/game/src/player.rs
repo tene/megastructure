@@ -241,6 +241,7 @@ fn adjust_tool(
         (KeyCode::Digit3, MachineKind::Drill),
         (KeyCode::Digit4, MachineKind::Smelter),
         (KeyCode::Digit5, MachineKind::Storage),
+        (KeyCode::Digit7, MachineKind::Hub),
     ] {
         if keys.just_pressed(key) {
             tool.mode = ToolMode::Build(kind);

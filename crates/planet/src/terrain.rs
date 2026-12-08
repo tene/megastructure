@@ -6,6 +6,11 @@
 //! `fill` (metres of rubble dumped on top of the cut). So
 //! `height = base - cut + fill`, and anything between `base - cut` and the
 //! surface is rubble. Undug samples store nothing.
+//!
+//! Pits too big to store sample by sample (a swarm stripping a whole region)
+//! are [`Excavation`]s: a flat floor with terraced walls, described by a few
+//! numbers. The surface is the lower of the sample edits and every
+//! excavation, so an excavation costs nothing to store however large it is.
 
 use crate::cube::{self, Face};
 use crate::deposits::OreKind;
@@ -90,9 +95,57 @@ impl ScanResult {
     }
 }
 
+/// A large pit described by its shape rather than per sample: a flat floor
+/// `radius` metres across (measured along the original surface) at
+/// `floor` metres from the planet centre, with terraced walls rising from
+/// its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Excavation {
+    /// Unit vector to the pit centre.
+    pub centre: DVec3,
+    pub radius: f32,
+    pub floor: f32,
+}
+
+/// Terraced wall of an excavation: 10 m faces at about 63 degrees, then
+/// 5 m ledges, like a large open-pit mine.
+const EXCAVATION_WALL: Band = Band {
+    bottom: 0.0,
+    top: f32::INFINITY,
+    slope: 2.0,
+    bench_h: 10.0,
+    bench_w: 5.0,
+};
+
+impl Excavation {
+    /// Surface radius of the pit (ignoring the ground around it).
+    pub fn surface(&self, dir: DVec3, planet_radius: f32) -> f32 {
+        let run = dir.angle_between(self.centre) as f32 * planet_radius - self.radius;
+        if run <= 0.0 {
+            self.floor
+        } else {
+            self.floor + EXCAVATION_WALL.rise_for(run)
+        }
+    }
+
+    /// Angle from the centre within which the walls are below `top`.
+    pub fn reach_angle(&self, top: f32, planet_radius: f32) -> f64 {
+        ((self.radius + EXCAVATION_WALL.run_for(top - self.floor)) / planet_radius) as f64
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExcavationSlot {
+    id: u32,
+    exc: Excavation,
+    /// Cosine of the angle beyond which the pit is above any ground.
+    cos_reach: f64,
+}
+
 pub struct Planet {
     pub spec: PlanetSpec,
     edits: HashMap<EditTileKey, Box<[SampleEdit; EDIT_TILE_LEN]>>,
+    excavations: Vec<ExcavationSlot>,
     initial_mass: f64,
     /// Mass added minus mass removed since creation, kg.
     mass_change: f64,
@@ -109,6 +162,7 @@ impl Planet {
         Self {
             spec,
             edits: HashMap::new(),
+            excavations: Vec::new(),
             initial_mass,
             mass_change: 0.0,
             game_g,
@@ -148,6 +202,8 @@ impl Planet {
         (2.0 * self.game_g * self.mass() / r).sqrt()
     }
 
+    /// The stored edit at a sample, ignoring excavations. See
+    /// [`Planet::edit_at`] for the effective one.
     pub fn sample_edit(&self, face: Face, i: u32, j: u32) -> SampleEdit {
         let key = EditTileKey {
             face,
@@ -178,11 +234,63 @@ impl Planet {
         self.edits.len()
     }
 
+    /// Highest ground any excavation can cut into.
+    fn ground_ceiling(&self) -> f32 {
+        self.spec.radius + self.spec.relief * 2.0 + 10.0
+    }
+
+    /// The lowest excavation surface in direction `dir` (infinite outside
+    /// every excavation).
+    pub fn excavation_cap(&self, dir: DVec3) -> f32 {
+        let mut cap = f32::INFINITY;
+        for s in &self.excavations {
+            if dir.dot(s.exc.centre) >= s.cos_reach {
+                cap = cap.min(s.exc.surface(dir, self.spec.radius));
+            }
+        }
+        cap
+    }
+
+    /// The excavations so far, by id.
+    pub fn excavations(&self) -> impl Iterator<Item = (u32, &Excavation)> {
+        self.excavations.iter().map(|s| (s.id, &s.exc))
+    }
+
+    /// The edit at a sample with excavations folded in: the cut reaches
+    /// down to any excavation below the stored surface.
+    fn effective(e: SampleEdit, base: f32, cap: f32) -> SampleEdit {
+        let bedrock = (base - e.cut).min(cap);
+        let surface = (base - e.cut + e.fill).min(cap);
+        SampleEdit {
+            cut: base - bedrock,
+            fill: surface - bedrock,
+        }
+    }
+
+    /// The effective edit at sample `(i, j)`, excavations included.
+    pub fn edit_at(&self, face: Face, i: u32, j: u32) -> SampleEdit {
+        let e = self.sample_edit(face, i, j);
+        if self.excavations.is_empty() {
+            return e;
+        }
+        let dir = cube::sample_dir(face, i as f64, j as f64, self.n());
+        let cap = self.excavation_cap(dir);
+        if cap.is_infinite() {
+            return e;
+        }
+        Self::effective(e, self.spec.base_height(dir), cap)
+    }
+
     /// Surface radius at grid sample `(i, j)` on `face`.
     pub fn sample_height(&self, face: Face, i: u32, j: u32) -> f32 {
         let dir = cube::sample_dir(face, i as f64, j as f64, self.n());
         let e = self.sample_edit(face, i, j);
-        self.spec.base_height(dir) - e.cut + e.fill
+        let h = self.spec.base_height(dir) - e.cut + e.fill;
+        if self.excavations.is_empty() {
+            h
+        } else {
+            h.min(self.excavation_cap(dir))
+        }
     }
 
     /// Surface radius in an arbitrary direction (bilinear between samples).
@@ -211,7 +319,7 @@ impl Planet {
         let r = p.length();
         let (face, i, j) = self.nearest_sample(dir);
         let base = self.spec.base_height(dir);
-        let e = self.sample_edit(face, i, j);
+        let e = Self::effective(self.sample_edit(face, i, j), base, self.excavation_cap(dir));
         let floor = base - e.cut;
         if r > floor + e.fill {
             None
@@ -309,6 +417,17 @@ impl Planet {
     /// Every grid sample within `angle` radians of `centre`, as
     /// `(face, i, j, dir)`.
     fn samples_in_cap(&self, centre: DVec3, angle: f64) -> Vec<(Face, u32, u32, DVec3)> {
+        self.samples_in_cap_strided(centre, angle, 1)
+    }
+
+    /// Like [`Planet::samples_in_cap`], but only every `stride`th sample in
+    /// each direction.
+    fn samples_in_cap_strided(
+        &self,
+        centre: DVec3,
+        angle: f64,
+        stride: u32,
+    ) -> Vec<(Face, u32, u32, DVec3)> {
         let n = self.n();
         let cos_max = angle.cos();
         let mut out = Vec::new();
@@ -338,8 +457,9 @@ impl Planet {
             let g = |a: f64| cube::param_to_grid(a.clamp(-1.0, 1.0), n);
             let (i0, i1) = (g(lo.0).floor() as u32, (g(hi.0).ceil() as u32).min(n));
             let (j0, j1) = (g(lo.1).floor() as u32, (g(hi.1).ceil() as u32).min(n));
-            for j in j0..=j1 {
-                for i in i0..=i1 {
+            let (i0, j0) = (i0 - i0 % stride, j0 - j0 % stride);
+            for j in (j0..=j1).step_by(stride as usize) {
+                for i in (i0..=i1).step_by(stride as usize) {
                     let d = cube::sample_dir(face, i as f64, j as f64, n);
                     if d.dot(centre) >= cos_max {
                         out.push((face, i, j, d));
@@ -389,12 +509,13 @@ impl Planet {
             par_filter_map(&candidates, |&(face, i, j, d)| {
                 let dist = (d.angle_between(c_dir) as f32) * c_r;
                 let target = profile.height_at_run(dist - radius);
-                let e = this.sample_edit(face, i, j);
+                let raw = this.sample_edit(face, i, j);
                 // Cheap reject before evaluating the terrain noise.
-                if target >= this.spec.radius + this.spec.relief * 2.0 + 10.0 + e.fill {
+                if target >= this.ground_ceiling() + raw.fill {
                     return None;
                 }
                 let base = this.spec.base_height(d);
+                let e = Self::effective(raw, base, this.excavation_cap(d));
                 let h0 = base - e.cut + e.fill;
                 if target >= h0 - 1e-4 {
                     return None;
@@ -449,10 +570,12 @@ impl Planet {
         let changes: Vec<(Face, u32, u32, SampleEdit, f64)> =
             par_filter_map(&candidates, |&(face, i, j, d)| {
                 let base = this.spec.base_height(d);
-                let e = this.sample_edit(face, i, j);
+                let cap = this.excavation_cap(d);
+                let e = Self::effective(this.sample_edit(face, i, j), base, cap);
                 let h0 = base - e.cut + e.fill;
                 let dist = (d.angle_between(c_dir) as f32) * c_r;
-                let target = top_r - (dist - radius).max(0.0) * slope;
+                // Nothing stands above an excavation's walls.
+                let target = (top_r - (dist - radius).max(0.0) * slope).min(cap);
                 if target <= h0 + 1e-4 {
                     return None;
                 }
@@ -475,6 +598,90 @@ impl Planet {
             res.samples_changed += 1;
         }
         self.mass_change += res.placed_kg;
+        res
+    }
+
+    /// Creates or deepens excavation `id`. An excavation only ever grows:
+    /// the floor never rises and the radius never shrinks, and the floor
+    /// stops at the molten core. Returns what was removed.
+    ///
+    /// The mass removed is integrated over a sparser grid than the terrain
+    /// (about 60 000 columns however big the pit), which is plenty for
+    /// bookkeeping.
+    pub fn excavate(&mut self, id: u32, centre: DVec3, radius: f32, floor: f32) -> EditResult {
+        let centre = centre.normalize();
+        let pr = self.spec.radius;
+        let mut exc = Excavation {
+            centre,
+            radius: radius.max(0.0),
+            floor: floor.max(self.spec.core_radius),
+        };
+        let slot = self.excavations.iter().position(|s| s.id == id);
+        if let Some(k) = slot {
+            let old = self.excavations[k].exc;
+            exc.centre = old.centre;
+            exc.radius = exc.radius.max(old.radius);
+            exc.floor = exc.floor.min(old.floor);
+            if exc == old {
+                return EditResult::default();
+            }
+        }
+        let top = self.ground_ceiling();
+        let angle = exc.reach_angle(top, pr);
+        let mut res = EditResult {
+            affected_dir: centre,
+            affected_angle: angle,
+            ..Default::default()
+        };
+
+        let n = self.n();
+        let samples_est = 6.0 * (n as f64).powi(2) * (1.0 - angle.cos()) / 2.0;
+        let stride = ((samples_est / 60_000.0).sqrt().ceil() as u32).clamp(1, n / 4);
+        let candidates = self.samples_in_cap_strided(centre, angle, stride);
+        let this = &*self;
+        let weight = (stride * stride) as f64;
+        let mined: Vec<Yield> = par_filter_map(&candidates, |&(face, i, j, d)| {
+            let new_s = exc.surface(d, pr);
+            if new_s >= top {
+                return None;
+            }
+            let base = this.spec.base_height(d);
+            let e = Self::effective(this.sample_edit(face, i, j), base, this.excavation_cap(d));
+            let h0 = base - e.cut + e.fill;
+            if new_s >= h0 - 1e-4 {
+                return None;
+            }
+            let omega = cube::sample_solid_angle(i, j, n) * weight;
+            let floor = base - e.cut;
+            let mut y = Yield::default();
+            let rubble_lo = new_s.max(floor);
+            if rubble_lo < h0 {
+                y.add(
+                    Resource::Regolith,
+                    shell_mass(omega, rubble_lo, h0, Material::Rubble.density()),
+                );
+            }
+            if new_s < floor {
+                column_yield(&this.spec, d, omega, new_s, floor, base, &mut y);
+            }
+            Some(y)
+        });
+        for y in mined {
+            res.mined.add_all(&y);
+            res.samples_changed += 1;
+        }
+        let new_slot = ExcavationSlot {
+            id,
+            exc,
+            cos_reach: angle.cos(),
+        };
+        match slot {
+            Some(k) => self.excavations[k] = new_slot,
+            None => self.excavations.push(new_slot),
+        }
+        // Mark the change even when the integration grid missed it.
+        res.samples_changed = res.samples_changed.max(1);
+        self.mass_change -= res.mined.total();
         res
     }
 }
@@ -900,5 +1107,79 @@ mod tests {
         let hit = p.raycast(eye, -up, 10.0).expect("should hit");
         assert!((hit - ground).length() < 0.05);
         assert!(p.raycast(eye, up, 10.0).is_none());
+    }
+
+    fn close(a: f64, b: f64, tol: f64) -> bool {
+        (a - b).abs() <= tol * a.abs().max(b.abs())
+    }
+
+    #[test]
+    fn excavation_matches_the_same_pit_dug_sample_by_sample() {
+        let dir = DVec3::new(0.3, 0.8, 0.5).normalize();
+        let pr = 200.0;
+        let floor = pr - 15.0;
+        let mut a = pebble();
+        let ra = a.excavate(0, dir, 20.0, floor);
+        let mut b = pebble();
+        let profile = WallProfile {
+            floor,
+            bands: vec![Band {
+                bottom: floor,
+                ..EXCAVATION_WALL
+            }],
+        };
+        let rb = b.dig_with(dir.as_vec3() * pr, 20.0, profile);
+        assert!(ra.mined.total() > 1e7);
+        assert!(
+            close(ra.mined.total(), rb.mined.total(), 0.03),
+            "{} vs {}",
+            ra.mined.total(),
+            rb.mined.total()
+        );
+        // The surface follows the pit.
+        assert!((a.height_at_dir(dir) - floor).abs() < 0.01);
+        let off = (dir + dir.any_orthonormal_vector() * 0.05).normalize();
+        assert!((a.height_at_dir(off) - b.height_at_dir(off)).abs() < 0.5);
+        assert_eq!(
+            a.material_at_point((dir * (floor as f64 + 1.0)).as_vec3()),
+            None
+        );
+    }
+
+    #[test]
+    fn excavations_do_not_count_mass_twice() {
+        let dir = DVec3::new(-0.6, 0.2, 0.7).normalize();
+        let f1 = 190.0;
+        let f2 = 180.0;
+        // Excavate, hand-dig a hole in the floor, then deepen past it...
+        let mut a = pebble();
+        a.excavate(3, dir, 15.0, f1);
+        let hole = a.dig_shaft(dir.as_vec3() * f1, 4.0, 6.0);
+        assert!(hole.mined.total() > 1e5);
+        a.excavate(3, dir, 15.0, f2);
+        // ...versus excavating straight to the deeper floor.
+        let mut b = pebble();
+        b.excavate(3, dir, 15.0, f2);
+        let (ma, mb) = (a.initial_mass() - a.mass(), b.initial_mass() - b.mass());
+        assert!(close(ma, mb, 0.02), "{ma} vs {mb}");
+        // Deepening again by nothing changes nothing.
+        assert_eq!(b.excavate(3, dir, 10.0, f2 + 5.0).samples_changed, 0);
+    }
+
+    #[test]
+    fn excavations_stop_at_the_core_and_hide_dumps() {
+        let dir = DVec3::new(0.1, -0.9, 0.3).normalize();
+        let mut p = pebble();
+        p.excavate(1, dir, 10.0, 0.0);
+        let core = p.spec.core_radius;
+        let h = p.height_at_dir(dir);
+        assert!((h - core).abs() < 0.01, "{h}");
+        assert_eq!(
+            p.material_at_point((dir * (h as f64 - 0.2)).as_vec3()),
+            Some(Material::Core)
+        );
+        // Rubble can't be piled above an excavation's floor.
+        let r = p.dump(dir.as_vec3() * h, 3.0, 5.0);
+        assert_eq!(r.placed_kg, 0.0);
     }
 }

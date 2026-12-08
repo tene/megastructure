@@ -45,6 +45,7 @@ On Linux you need Bevy's usual system packages (for example `libudev-dev`,
 | 2 | Scanner: a needle toward the nearest strong anomaly, plus the richest ore under the cursor |
 | Mouse wheel or `[` `]` | Dig tool size |
 | 3, 4, 5 | Build a drill, smelter or storage silo where you point |
+| 7 | Build a swarm hub |
 | 6 | Conveyor: click the source machine, then the destination |
 | X | Remove the machine you point at (and its conveyors) |
 
@@ -67,6 +68,30 @@ ice into water. A **silo** stores anything. **Conveyors** carry up to
 hopper or the smelter backs up, the drill pauses.
 
 `MEGA_VIEW=factory` starts next to a running drill, smelter and silo.
+
+## Robot swarms
+
+![A swarm hub's robots working a new terraced pit](docs/images/swarm.png)
+
+A **swarm hub** (key 7) seeds a colony of small mining robots that dig
+their own open pit. They refine a little iron out of everything they dig
+and build more robots from it, so the swarm doubles every few tens of
+seconds until the pit is full. Then it widens the pit (up to 240 m across)
+and lowers it terrace by terrace toward the core. The deeper walls give
+more robots room to work. Ore they turn up goes into the hub's hopper for
+your conveyors, and everything they remove comes off the moon's mass. A
+pit stops when it reaches the molten core. Machines inside a pit ride the
+floor down.
+
+![The same pit later, 235 m down into the basalt](docs/images/swarm-deep.png)
+
+Robots are counted rather than simulated one by one (the `swarm` crate), so
+a colony costs the same with ten robots or a hundred million. A few
+hundred are drawn for show. A pit is stored as a shape (a floor and
+terraced walls), not sample by sample, so it can be any size.
+
+`MEGA_VIEW=swarm` starts above a new hub. `MEGA_TIME_SCALE=10` runs the
+world ten times faster.
 
 ## Co-op
 
@@ -98,6 +123,25 @@ as they would mDNS; `join ADDRESS` still works there. The host shows its
 address on the HUD, and your firewall may ask to allow the game the first
 time you host.
 
+If joining fails with "Couldn't reach" (or renet's "client has no more
+servers to connect"), the host never answered.
+
+- **macOS 15 and later:** apps need Local Network permission to talk to
+  other computers on your network, and a program started from a terminal
+  counts as the terminal app. On both computers, allow Terminal (or iTerm,
+  VS Code, ...) in System Settings, Privacy & Security, Local Network, then
+  quit and reopen it. Run the game from a plain terminal tab, not inside
+  tmux or screen, whose background server doesn't get the terminal's
+  permission. The tell is "No route to host (os error 65)". Apple's own
+  tools such as `nc` are exempt, so they work even when the game can't.
+- **Firewall, on both computers:** the game uses only UDP 5000-5001, and
+  to the macOS firewall even the joining game's wait for the host's answer
+  counts as incoming. macOS: System Settings, Network, Firewall, Options,
+  allow incoming connections for `target/release/megastructure`. Linux
+  with ufw: `sudo ufw allow 5000:5001/udp`. Windows: allow the app on
+  private networks.
+- Clocks more than five minutes apart also make the host ignore joins.
+
 `MEGA_TEST=actions` makes a player dig a hole and build a silo in front of
 them a moment after loading, which exercises the request path.
 
@@ -111,11 +155,13 @@ them a moment after loading, which exercises the request path.
   dependencies: machines with small buffers, recipes, and conveyors moving
   material as continuous amounts, so cost scales with machine count rather
   than with material moved.
+- `crates/swarm`: self-replicating mining colonies as an aggregate model.
+  Plain Rust on top of `planet`.
 - `crates/game`: the Bevy app. Thin systems around the kernel: tile streaming,
   first-person movement on a sphere, the dig tool, machines, co-op (`net.rs`,
   with LAN discovery in `net/discovery.rs`) and the HUD.
 
 ```sh
-cargo test -p planet -p flow
+cargo test -p planet -p flow -p swarm
 cargo run -p planet --example deposits [seed]   # list a moon's ore deposits
 ```

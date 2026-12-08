@@ -26,6 +26,8 @@ const DRILL_STEP: f32 = 0.2;
 const DRILL_MAX_DEPTH: f32 = 40.0;
 const DRILL_HOPPER: f64 = 20_000.0;
 const STORAGE_CAPACITY: f64 = 5.0e6;
+/// Ore a swarm hub holds for the factory, kg.
+pub const HUB_HOPPER: f64 = 200_000.0;
 /// Machines are picked within this distance of their centre.
 const PICK_RADIUS: f32 = 3.0;
 /// Height of conveyor attachment points above a machine's base.
@@ -57,6 +59,7 @@ impl Plugin for FactoryPlugin {
                 (
                     dress_machines,
                     dress_conveyors,
+                    follow_placed,
                     (hover, build_input, draw_previews).run_if(playing),
                     draw_conveyor_flow,
                 )
@@ -90,6 +93,8 @@ pub enum MachineKind {
     Drill,
     Smelter,
     Storage,
+    /// Home of a robot swarm that digs its own pit.
+    Hub,
 }
 
 impl MachineKind {
@@ -98,6 +103,7 @@ impl MachineKind {
             MachineKind::Drill => "Drill",
             MachineKind::Smelter => "Smelter",
             MachineKind::Storage => "Storage silo",
+            MachineKind::Hub => "Swarm hub",
         }
     }
 }
@@ -170,7 +176,7 @@ struct Dressed;
 
 #[derive(Resource)]
 pub struct MachineAssets {
-    mats: [Handle<StandardMaterial>; 5],
+    mats: [Handle<StandardMaterial>; 6],
     cube: Handle<Mesh>,
     cylinder: Handle<Mesh>,
 }
@@ -192,6 +198,11 @@ fn setup_assets(
             materials.add(mat(Color::srgb(0.20, 0.62, 0.62))), // storage teal
             materials.add(mat(Color::srgb(0.22, 0.22, 0.25))), // dark steel
             materials.add(mat(Color::srgb(0.12, 0.12, 0.14))), // conveyor belt
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(0.55, 0.35, 0.95),
+                emissive: LinearRgba::rgb(0.25, 0.12, 0.6),
+                ..mat(Color::WHITE)
+            }), // swarm violet
         ],
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         cylinder: meshes.add(Cylinder::new(0.5, 1.0)),
@@ -199,7 +210,7 @@ fn setup_assets(
 }
 
 /// Item a dug resource becomes, if it's ore.
-fn ore_item(r: Resource) -> Option<Item> {
+pub fn ore_item(r: Resource) -> Option<Item> {
     match r {
         Resource::IronOre => Some(Item::IronOre),
         Resource::Ilmenite => Some(Item::Ilmenite),
@@ -290,6 +301,7 @@ pub fn spawn_machine(
         MachineKind::Drill => factory.source(DRILL_HOPPER),
         MachineKind::Smelter => factory.smelter(),
         MachineKind::Storage => factory.storage(STORAGE_CAPACITY),
+        MachineKind::Hub => factory.source(HUB_HOPPER),
     };
     let mut e = commands.spawn((
         Machine { kind },
@@ -391,6 +403,35 @@ fn dress_machines(
                     ));
                 });
             }
+            MachineKind::Hub => {
+                e.with_children(|c| {
+                    // A squat landing pad with a glowing core and mast.
+                    c.spawn(part(
+                        &assets.cylinder,
+                        3,
+                        Vec3::new(0.0, 0.3, 0.0),
+                        Vec3::new(6.0, 0.6, 6.0),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        5,
+                        Vec3::new(0.0, 1.5, 0.0),
+                        Vec3::new(2.4, 1.8, 2.4),
+                    ));
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(0.0, 4.5, 0.0),
+                        Vec3::new(0.25, 4.5, 0.25),
+                    ));
+                    c.spawn(part(
+                        &assets.cube,
+                        5,
+                        Vec3::new(0.0, 6.9, 0.0),
+                        Vec3::new(0.7, 0.4, 0.7),
+                    ));
+                });
+            }
             MachineKind::Storage => {
                 e.with_children(|c| {
                     c.spawn(part(
@@ -411,6 +452,38 @@ fn dress_machines(
     }
 }
 
+type MovedMachine = (Changed<Placed>, With<Dressed>, With<Machine>);
+type DressedBelt = (With<Mesh3d>, Without<Machine>);
+
+/// Everyone: moves machines (and their conveyors) whose ground moved, as
+/// when a swarm lowers the pit floor under them.
+fn follow_placed(
+    mut machines: Query<(&Placed, &mut Transform), MovedMachine>,
+    mut conveyors: Query<(&Conveyor, &mut Transform), DressedBelt>,
+    placed: Query<&Placed>,
+) {
+    let mut moved = false;
+    for (p, mut tf) in &mut machines {
+        *tf = surface_frame(p.pos());
+        moved = true;
+    }
+    if !moved {
+        return;
+    }
+    for (c, mut tf) in &mut conveyors {
+        if let (Ok(pa), Ok(pb)) = (placed.get(c.from), placed.get(c.to)) {
+            *tf = belt_transform(port(pa.pos()), port(pb.pos()));
+        }
+    }
+}
+
+fn belt_transform(a: Vec3, b: Vec3) -> Transform {
+    let mid = (a + b) * 0.5;
+    Transform::from_translation(mid)
+        .looking_to((b - a).normalize(), mid.normalize())
+        .with_scale(Vec3::new(0.9, 0.25, a.distance(b)))
+}
+
 /// Where conveyors attach to a machine standing at `pos`.
 pub fn port(pos: Vec3) -> Vec3 {
     pos + pos.normalize() * PORT_HEIGHT
@@ -427,12 +500,7 @@ fn dress_conveyors(
         let (Ok(pa), Ok(pb)) = (machines.get(c.from), machines.get(c.to)) else {
             continue;
         };
-        let (a, b) = (port(pa.pos()), port(pb.pos()));
-        let mid = (a + b) * 0.5;
-        let len = a.distance(b);
-        let tf = Transform::from_translation(mid)
-            .looking_to((b - a).normalize(), mid.normalize())
-            .with_scale(Vec3::new(0.9, 0.25, len));
+        let tf = belt_transform(port(pa.pos()), port(pb.pos()));
         commands.entity(e).insert((
             Mesh3d(assets.cube.clone()),
             MeshMaterial3d(assets.mats[4].clone()),
@@ -557,6 +625,14 @@ fn machine_status(
         return;
     };
     match kind {
+        MachineKind::Hub => {
+            let _ = writeln!(
+                s,
+                "  Ore hopper {} / {}",
+                fmt_kg(node.output.total()),
+                fmt_kg(HUB_HOPPER)
+            );
+        }
         MachineKind::Drill => {
             if let Some(d) = drill {
                 let depth = d.built_at - planet.height_at_dir(d.dir.as_dvec3());
@@ -624,6 +700,7 @@ fn hover(
     mut tool: ResMut<Tool>,
     machines: Query<(Entity, &Placed, &Machine)>,
     statuses: Query<&MachineStatus>,
+    colonies: Query<&crate::swarm::ColonyView>,
     planet: Res<PlanetRes>,
     mut info: ResMut<HoverInfo>,
 ) {
@@ -641,6 +718,9 @@ fn hover(
         return;
     };
     let _ = writeln!(info.0, "{}  (X to remove)", m.kind.name());
+    if let Ok(view) = colonies.get(e) {
+        crate::swarm::describe(view, &mut info.0);
+    }
     if let Ok(status) = statuses.get(e) {
         info.0.push_str(&status.0);
     }

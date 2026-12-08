@@ -9,8 +9,10 @@
 //! - `MEGA_VIEW`: `walk` (default), `rim` (a pre-dug pit, seen from above)
 //!   `orbit` (the whole moon), `prospect` (scanner out, above rust-stained
 //!   ground over a shallow iron deposit) or `factory` (a drill on that
-//!   deposit feeding a smelter and a silo).
+//!   deposit feeding a smelter and a silo), or `swarm` (above a new swarm
+//!   hub).
 //! - `MEGA_TOOL`: `scan` to start with the scanner out.
+//! - `MEGA_TIME_SCALE`: run the world this many times faster.
 //! - `MEGA_SCREENSHOT`: save a screenshot to this path after the world has
 //!   loaded, then quit.
 
@@ -19,6 +21,7 @@ mod hud;
 mod net;
 mod palette;
 mod player;
+mod swarm;
 mod terrain;
 
 use bevy::light::light_consts::lux;
@@ -59,6 +62,7 @@ fn main() -> AppExit {
             TerrainPlugin,
             PlayerPlugin,
             factory::FactoryPlugin,
+            swarm::SwarmPlugin,
             hud::HudPlugin,
         ))
         .add_systems(Startup, spawn_sun)
@@ -77,7 +81,16 @@ fn main() -> AppExit {
 const SPAWN_DIR: Vec3 = Vec3::new(0.45, 0.55, 0.70);
 
 /// A low sun, so pits and craters cast long shadows.
-fn spawn_sun(mut commands: Commands) {
+fn spawn_sun(mut commands: Commands, mut time: ResMut<Time<Virtual>>) {
+    // MEGA_TIME_SCALE=20 runs the world 20 times faster, to watch swarms.
+    if let Some(k) = std::env::var("MEGA_TIME_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|k| *k > 0.0)
+    {
+        time.set_relative_speed(k);
+        time.set_max_delta(std::time::Duration::from_secs_f32(0.25 * k.max(1.0)));
+    }
     commands.spawn((
         DirectionalLight {
             illuminance: lux::FULL_DAYLIGHT * 0.8,
@@ -102,7 +115,7 @@ fn setup(
 ) {
     let joined = *role == Role::Client;
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
-    if joined && view != "factory" {
+    if joined && !matches!(view.as_str(), "factory" | "swarm") {
         // Near the host's start, a few metres apart from everyone else.
         let up = SPAWN_DIR.normalize();
         let side = up.any_orthonormal_vector();
@@ -118,6 +131,20 @@ fn setup(
         });
     }
     match view.as_str() {
+        "swarm" => {
+            // Up and off to one side of the hub at the spawn point.
+            let hub = SPAWN_DIR.normalize();
+            let side = hub.any_orthonormal_vector();
+            let dir = (hub + side * (150.0 / planet.spec.radius)).normalize();
+            spawn_player(&mut commands, &planet, dir, true, 90.0, -0.55);
+            commands.queue(move |world: &mut World| {
+                let mut q = world.query::<&mut Player>();
+                if let Ok(mut p) = q.single_mut(world) {
+                    let up = p.up();
+                    p.forward = (hub - up * hub.dot(up)).normalize();
+                }
+            });
+        }
         "orbit" => {
             dig_demo_pit(&mut planet, &mut inventory, &mut log, &mut edited);
             let dir = SPAWN_DIR.normalize();
@@ -220,7 +247,19 @@ fn demo_factory(
     planet: Res<PlanetRes>,
     mut fac: ResMut<factory::FactoryRes>,
 ) {
-    if std::env::var("MEGA_VIEW").as_deref() != Ok("factory") {
+    let view = std::env::var("MEGA_VIEW").unwrap_or_default();
+    if view == "swarm" {
+        let dir = SPAWN_DIR.normalize();
+        factory::spawn_machine(
+            &mut commands,
+            &mut fac,
+            &planet,
+            factory::MachineKind::Hub,
+            dir * planet.spec.radius,
+        );
+        return;
+    }
+    if view != "factory" {
         return;
     }
     let target = demo_deposit_dir(&planet);
