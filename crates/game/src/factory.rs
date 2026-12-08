@@ -2,7 +2,9 @@
 //! and conveyors between them. The material flow itself is the `flow` crate;
 //! this module places machines, drives the drills, and draws everything.
 
-use crate::net::{self, BuildRequest, GameState, LinkRequest, RemoveRequest, is_authority};
+use crate::net::{
+    self, BuildRequest, GameState, LinkRequest, RecipeRequest, RemoveRequest, is_authority,
+};
 use crate::palette;
 use crate::player::{Player, Tool, ToolMode};
 use crate::progress::Progress;
@@ -50,6 +52,7 @@ impl Plugin for FactoryPlugin {
             .add_observer(on_build)
             .add_observer(on_link)
             .add_observer(on_remove)
+            .add_observer(on_recipe)
             .add_systems(Startup, setup_assets)
             .add_systems(
                 FixedUpdate,
@@ -97,6 +100,8 @@ pub struct HoverInfo(pub String);
 pub enum MachineKind {
     Drill,
     Smelter,
+    /// Makes parts from ingots, one recipe at a time.
+    Assembler,
     Storage,
     /// Home of a robot swarm that digs its own pit.
     Hub,
@@ -111,6 +116,7 @@ impl MachineKind {
         match self {
             MachineKind::Drill => "Drill",
             MachineKind::Smelter => "Smelter",
+            MachineKind::Assembler => "Assembler",
             MachineKind::Storage => "Storage silo",
             MachineKind::Hub => "Swarm hub",
             MachineKind::Driver => "Mass driver",
@@ -123,6 +129,7 @@ impl MachineKind {
         match self {
             MachineKind::Drill => 3,
             MachineKind::Smelter => 4,
+            MachineKind::Assembler => 0,
             MachineKind::Storage => 5,
             MachineKind::Hub => 7,
             MachineKind::Driver => 8,
@@ -199,7 +206,7 @@ struct Dressed;
 
 #[derive(Resource)]
 pub struct MachineAssets {
-    mats: [Handle<StandardMaterial>; 6],
+    mats: [Handle<StandardMaterial>; 7],
     cube: Handle<Mesh>,
     cylinder: Handle<Mesh>,
 }
@@ -226,6 +233,7 @@ fn setup_assets(
                 emissive: LinearRgba::rgb(0.25, 0.12, 0.6),
                 ..mat(Color::WHITE)
             }), // swarm violet
+            materials.add(mat(Color::srgb(0.30, 0.55, 0.32))), // assembler green
         ],
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         cylinder: meshes.add(Cylinder::new(0.5, 1.0)),
@@ -323,6 +331,7 @@ pub fn spawn_machine(
     let node = match kind {
         MachineKind::Drill => factory.source(DRILL_HOPPER),
         MachineKind::Smelter => factory.smelter(),
+        MachineKind::Assembler => factory.assembler(),
         MachineKind::Storage => factory.storage(STORAGE_CAPACITY),
         // Ore out; ingots and titanium in, for upgrades.
         MachineKind::Hub => {
@@ -406,6 +415,31 @@ fn dress_machines(
                         3,
                         Vec3::new(1.6, 3.2, 1.6),
                         Vec3::new(1.4, 1.2, 1.4),
+                    ));
+                });
+            }
+            MachineKind::Assembler => {
+                e.with_children(|c| {
+                    // A long low hall with a gantry over it.
+                    c.spawn(part(
+                        &assets.cube,
+                        6,
+                        Vec3::new(0.0, 1.1, 0.0),
+                        Vec3::new(4.4, 2.2, 3.0),
+                    ));
+                    for x in [-1.8, 1.8] {
+                        c.spawn(part(
+                            &assets.cube,
+                            3,
+                            Vec3::new(x, 2.9, 0.0),
+                            Vec3::new(0.3, 1.4, 0.3),
+                        ));
+                    }
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(0.0, 3.6, 0.0),
+                        Vec3::new(4.0, 0.3, 0.5),
                     ));
                 });
             }
@@ -726,18 +760,33 @@ fn machine_status(
                 fmt_kg(DRILL_HOPPER)
             );
         }
-        MachineKind::Smelter => {
-            match node.active_recipe {
+        MachineKind::Smelter | MachineKind::Assembler => {
+            let selected = match &node.kind {
+                flow::NodeKind::Converter { recipes, selected } => selected.map(|i| recipes[i]),
+                _ => None,
+            };
+            match selected {
                 Some(r) => {
+                    let _ = writeln!(s, "  Recipe: {}   (R to change)", recipe_text(&r));
+                }
+                None => s.push_str("  Recipe: any it has input for   (R to change)\n"),
+            }
+            match node.active_recipe {
+                Some(r) if node.produced_rate > 0.01 => {
                     let _ = writeln!(
                         s,
-                        "  {} -> {}  {}/s",
-                        r.input.name(),
+                        "  Making {}  {}/s",
                         r.output.name(),
                         fmt_kg(node.produced_rate)
                     );
                 }
-                None => s.push_str("  Idle: feed it iron ore, ilmenite or ice\n"),
+                _ if kind == MachineKind::Smelter => {
+                    s.push_str("  Idle: feed it iron ore, ilmenite or ice\n")
+                }
+                _ => s.push_str("  Idle: feed it the recipe's inputs\n"),
+            }
+            for (item, kg) in node.input.iter() {
+                let _ = writeln!(s, "    in  {:<12} {}", item.name(), fmt_kg(kg));
             }
             let _ = writeln!(
                 s,
@@ -823,6 +872,12 @@ fn build_input(
     {
         return;
     }
+    if keys.just_pressed(KeyCode::KeyR)
+        && let Some(e) = tool.hover_machine
+    {
+        commands.client_trigger(RecipeRequest { machine: e });
+        return;
+    }
     if keys.just_pressed(KeyCode::KeyX)
         && let Some(e) = tool.hover_machine
     {
@@ -905,6 +960,45 @@ fn on_build(
         format!("Built {}", req.kind.name())
     } else {
         "Too close to another machine".into()
+    };
+    net::reply(&mut commands, req.client_id, text);
+}
+
+/// "2 kg Iron ingots + 1 kg Titanium -> 3 kg Actuators".
+pub fn recipe_text(r: &flow::Recipe) -> String {
+    let ins: Vec<String> = r
+        .inputs
+        .iter()
+        .map(|&(i, kg)| format!("{kg} kg {}", i.name()))
+        .collect();
+    format!("{} -> {} kg {}", ins.join(" + "), r.out, r.output.name())
+}
+
+/// Host: steps a smelter or assembler on to its next recipe.
+fn on_recipe(
+    req: On<FromClient<RecipeRequest>>,
+    mut commands: Commands,
+    mut factory: ResMut<FactoryRes>,
+    machines: Query<(&Machine, &Node)>,
+) {
+    let Ok((m, node)) = machines.get(req.machine) else {
+        return;
+    };
+    let Some(flow::NodeKind::Converter { recipes, selected }) =
+        factory.node(node.0).map(|n| n.kind.clone())
+    else {
+        return;
+    };
+    // Smelters may also pick automatically; assemblers make one thing.
+    let next = match selected {
+        None => Some(0),
+        Some(i) if i + 1 < recipes.len() => Some(i + 1),
+        Some(_) if m.kind == MachineKind::Smelter => None,
+        Some(_) => Some(0),
+    };
+    let text = match factory.select_recipe(node.0, next) {
+        Some(r) => format!("{}: {}", m.kind.name(), r.name),
+        None => format!("{}: any recipe", m.kind.name()),
     };
     net::reply(&mut commands, req.client_id, text);
 }
