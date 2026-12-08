@@ -105,6 +105,13 @@ impl Stock {
     pub fn iter(&self) -> impl Iterator<Item = (Item, f64)> + '_ {
         self.0.iter().map(|(&i, &v)| (i, v))
     }
+
+    /// Removes up to `kg` of `item` and returns how much was taken.
+    pub fn take(&mut self, item: Item, kg: f64) -> f64 {
+        let got = self.get(item).min(kg.max(0.0));
+        self.add(item, -got);
+        got
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -423,6 +430,16 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stock_take_is_clamped() {
+        let mut s = Stock::default();
+        s.add(Item::Titanium, 10.0);
+        assert_eq!(s.take(Item::Titanium, 4.0), 4.0);
+        assert_eq!(s.take(Item::Titanium, 40.0), 6.0);
+        assert_eq!(s.take(Item::Water, 1.0), 0.0);
+        assert_eq!(s.total(), 0.0);
+    }
+
     use super::*;
 
     fn run(f: &mut Factory, seconds: f64, mut each: impl FnMut(&mut Factory)) {

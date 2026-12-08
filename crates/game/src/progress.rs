@@ -1,0 +1,353 @@
+//! Goals: a chain of milestones that give the factory something to aim
+//! for. Each one asks the team to stock the silos or to launch core metal
+//! into solar orbit, and unlocks bigger machines. The last one empties the
+//! moon's core into a Dyson swarm.
+//!
+//! The host pays milestones out of the silos as material arrives and runs
+//! the launchers. Everyone sees the replicated [`Progress`].
+
+use crate::factory::{FactoryRes, Machine, MachineKind, Node};
+use crate::net::{GameState, TeamStats, is_authority};
+use crate::player::{Inventory, Tool};
+use crate::terrain::PlanetRes;
+use bevy::prelude::*;
+use flow::Item;
+use planet::Resource as Res_;
+use serde::{Deserialize, Serialize};
+use std::fmt::Write;
+
+/// What a milestone asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Need {
+    /// This many kg of an item, taken from the silos.
+    Silo(Item, f64),
+    /// This many kg of core metal launched in all.
+    Launched(f64),
+    /// Every last kg of the core launched.
+    WholeCore,
+}
+
+pub struct Milestone {
+    pub name: &'static str,
+    pub blurb: &'static str,
+    pub needs: &'static [Need],
+    pub unlocks: &'static [MachineKind],
+}
+
+pub const MILESTONES: [Milestone; 5] = [
+    Milestone {
+        name: "Foundry",
+        blurb: "Smelt iron ore and stock the silos with ingots for the first swarm robots.",
+        needs: &[Need::Silo(Item::IronIngot, 2_000.0)],
+        unlocks: &[MachineKind::Hub],
+    },
+    Milestone {
+        name: "Launch rail",
+        blurb: "A mass driver needs iron rails and titanium coils. Ilmenite (titanium ore) lies shallow under the dark maria.",
+        needs: &[
+            Need::Silo(Item::IronIngot, 20_000.0),
+            Need::Silo(Item::Titanium, 2_000.0),
+        ],
+        unlocks: &[MachineKind::Driver],
+    },
+    Milestone {
+        name: "First collectors",
+        blurb: "Let a swarm reach the core, then launch its metal into orbit around the sun.",
+        needs: &[Need::Launched(10.0e6)],
+        unlocks: &[MachineKind::Loop],
+    },
+    Milestone {
+        name: "Swarm ring",
+        blurb: "A launch loop throws a thousand times more than a mass driver.",
+        needs: &[Need::Launched(10.0e9)],
+        unlocks: &[],
+    },
+    Milestone {
+        name: "Hollow moon",
+        blurb: "Launch the whole core. Every tonne of it becomes Dyson swarm collectors.",
+        needs: &[Need::WholeCore],
+        unlocks: &[],
+    },
+];
+
+/// Core metal a launcher can throw, kg/s.
+pub fn launch_rate(kind: MachineKind) -> f64 {
+    match kind {
+        MachineKind::Driver => 100_000.0,
+        MachineKind::Loop => 100.0e6,
+        _ => 0.0,
+    }
+}
+
+/// The team's progress. Replicated, on the same entity as [`TeamStats`].
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    /// Milestones reached; the next one is `MILESTONES[reached]`.
+    pub reached: u8,
+    /// Paid so far toward each of the next milestone's needs, kg.
+    pub paid: [f64; 4],
+    /// Core metal launched in all, kg.
+    pub launched: f64,
+    /// Launching now, kg/s.
+    pub launch_rate: f64,
+}
+
+impl Progress {
+    pub fn next(&self) -> Option<&'static Milestone> {
+        MILESTONES.get(self.reached as usize)
+    }
+
+    pub fn unlocked(&self, kind: MachineKind) -> bool {
+        match MILESTONES.iter().position(|m| m.unlocks.contains(&kind)) {
+            Some(i) => i < self.reached as usize,
+            None => true,
+        }
+    }
+
+    /// How far along need `i` of the next milestone is, kg of kg.
+    pub fn need_status(&self, i: usize, need: Need, core_mass: f64) -> (f64, f64) {
+        match need {
+            Need::Silo(_, kg) => (self.paid[i], kg),
+            Need::Launched(kg) => (self.launched.min(kg), kg),
+            Need::WholeCore => (self.launched, self.launched + core_mass),
+        }
+    }
+
+    /// Pays the next milestone from `take(item, kg) -> kg taken`, and moves
+    /// on while milestones are complete. Returns the milestones reached.
+    pub fn advance(
+        &mut self,
+        core_mass: f64,
+        mut take: impl FnMut(Item, f64) -> f64,
+    ) -> Vec<&'static str> {
+        let mut reached = Vec::new();
+        while let Some(m) = self.next() {
+            let mut done = true;
+            for (i, &need) in m.needs.iter().enumerate() {
+                match need {
+                    Need::Silo(item, kg) => {
+                        if self.paid[i] < kg {
+                            self.paid[i] += take(item, kg - self.paid[i]);
+                        }
+                        done &= self.paid[i] >= kg - 1e-6;
+                    }
+                    Need::Launched(kg) => done &= self.launched >= kg,
+                    Need::WholeCore => done &= core_mass <= 1.0 && self.launched > 0.0,
+                }
+            }
+            if !done {
+                break;
+            }
+            reached.push(m.name);
+            self.reached += 1;
+            self.paid = [0.0; 4];
+        }
+        reached
+    }
+}
+
+pub struct ProgressPlugin;
+
+impl Plugin for ProgressPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            FixedUpdate,
+            (launch, pay_milestones)
+                .chain()
+                .run_if(is_authority)
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(Update, announce.run_if(in_state(GameState::Playing)));
+    }
+}
+
+/// Starting milestone, for testing: `MEGA_MILESTONE=n`.
+pub fn starting_milestone() -> u8 {
+    std::env::var("MEGA_MILESTONE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| match std::env::var("MEGA_VIEW").as_deref() {
+            // Demo views start with what they show unlocked.
+            Ok("swarm") => 1,
+            Ok("core" | "dyson") => 2,
+            _ => 0,
+        })
+}
+
+/// Host: launchers throw core metal from the team inventory into orbit.
+fn launch(
+    time: Res<Time>,
+    machines: Query<&Machine>,
+    mut inventory: ResMut<Inventory>,
+    mut progress: Query<&mut Progress, With<TeamStats>>,
+) {
+    let Ok(mut p) = progress.single_mut() else {
+        return;
+    };
+    let dt = time.delta_secs_f64();
+    let capacity: f64 = machines.iter().map(|m| launch_rate(m.kind)).sum();
+    let have = inventory.0.get(Res_::CoreMetal);
+    let kg = (capacity * dt).min(have);
+    if kg > 0.0 {
+        inventory.0.add(Res_::CoreMetal, -kg);
+        p.launched += kg;
+    }
+    let rate = if dt > 0.0 { kg / dt } else { 0.0 };
+    // Smooth over about a second, and only send real changes.
+    let smoothed = p.launch_rate + (rate - p.launch_rate) * (dt * 2.0).min(1.0);
+    let smoothed = if smoothed < 1.0 { 0.0 } else { smoothed };
+    if (smoothed - p.launch_rate).abs() > 0.02 * p.launch_rate.max(1.0) {
+        p.launch_rate = smoothed;
+    }
+}
+
+/// Host: pays the next milestone from the silos.
+fn pay_milestones(
+    planet: Res<PlanetRes>,
+    mut factory: ResMut<FactoryRes>,
+    silos: Query<(&Machine, &Node)>,
+    mut progress: Query<&mut Progress, With<TeamStats>>,
+) {
+    let Ok(mut p) = progress.single_mut() else {
+        return;
+    };
+    let mut next = p.clone();
+    let reached = next.advance(planet.core_mass(), |item, kg| {
+        let mut got = 0.0;
+        for (m, node) in &silos {
+            if m.kind != MachineKind::Storage || got >= kg {
+                continue;
+            }
+            if let Some(n) = factory.node_mut(node.0) {
+                got += n.input.take(item, kg - got);
+            }
+        }
+        got
+    });
+    if next != *p {
+        *p = next;
+    }
+    for name in reached {
+        info!("Milestone reached: {name}");
+    }
+}
+
+/// Everyone: announces each milestone as it's reached.
+fn announce(
+    progress: Query<&Progress, Changed<Progress>>,
+    mut last: Local<Option<u8>>,
+    mut tool: ResMut<Tool>,
+) {
+    let Ok(p) = progress.single() else { return };
+    let before = last.replace(p.reached);
+    let Some(before) = before else { return };
+    if p.reached <= before {
+        return;
+    }
+    let m = &MILESTONES[p.reached as usize - 1];
+    let mut s = format!("MILESTONE: {}!", m.name);
+    for &kind in m.unlocks {
+        let _ = write!(s, "  Unlocked {} (key {})", kind.name(), kind.key());
+    }
+    tool.last_action = s;
+}
+
+/// The GOAL lines for the HUD.
+pub fn describe(p: &Progress, core_mass: f64, s: &mut String) {
+    let fmt = crate::player::format_mass;
+    match p.next() {
+        Some(m) => {
+            let _ = writeln!(
+                s,
+                "GOAL {}/{}  {}: {}",
+                p.reached + 1,
+                MILESTONES.len(),
+                m.name,
+                m.blurb
+            );
+            for (i, &need) in m.needs.iter().enumerate() {
+                let (have, want) = p.need_status(i, need, core_mass);
+                let what = match need {
+                    Need::Silo(item, _) => format!("{} into silos", item.name()),
+                    Need::Launched(_) => "Core metal launched".into(),
+                    Need::WholeCore => "Whole core launched".into(),
+                };
+                let _ = writeln!(s, "  {what:<26} {} / {}", fmt(have), fmt(want));
+            }
+            for &kind in m.unlocks {
+                let _ = writeln!(s, "  Unlocks {} (key {})", kind.name(), kind.key());
+            }
+        }
+        None => {
+            let _ = writeln!(
+                s,
+                "ALL GOALS REACHED: the moon's core is a Dyson swarm around the sun"
+            );
+        }
+    }
+    if p.launched > 0.0 {
+        let _ = write!(s, "DYSON SWARM  {} in orbit", fmt(p.launched));
+        if p.launch_rate > 0.0 {
+            let _ = write!(s, ", launching {}/s", fmt(p.launch_rate));
+        }
+        s.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silos_pay_bit_by_bit_and_unlock() {
+        let mut p = Progress::default();
+        assert!(!p.unlocked(MachineKind::Hub));
+        assert!(p.unlocked(MachineKind::Drill));
+        let mut ingots = 1_500.0;
+        let mut take = |item: Item, kg: f64| {
+            if item != Item::IronIngot {
+                return 0.0;
+            }
+            let got = kg.min(ingots);
+            ingots -= got;
+            got
+        };
+        assert!(p.advance(1e12, &mut take).is_empty());
+        assert_eq!(p.paid[0], 1_500.0);
+        ingots = 10_000.0;
+        let mut take = |item: Item, kg: f64| {
+            if item != Item::IronIngot {
+                return 0.0;
+            }
+            let got = kg.min(ingots);
+            ingots -= got;
+            got
+        };
+        assert_eq!(p.advance(1e12, &mut take), vec!["Foundry"]);
+        assert!(p.unlocked(MachineKind::Hub));
+        assert!(!p.unlocked(MachineKind::Driver));
+        // The rest of the ingots went toward the next milestone, but
+        // there's no titanium yet.
+        assert_eq!(p.reached, 1);
+        assert_eq!(p.paid[0], 9_500.0);
+    }
+
+    #[test]
+    fn launching_reaches_the_end() {
+        let mut p = Progress {
+            reached: 2,
+            ..default()
+        };
+        let mut none = |_: Item, _: f64| 0.0;
+        p.launched = 20.0e9;
+        assert_eq!(
+            p.advance(5.0e11, &mut none),
+            vec!["First collectors", "Swarm ring"]
+        );
+        assert!(p.unlocked(MachineKind::Loop));
+        assert!(p.advance(5.0e11, &mut none).is_empty());
+        assert_eq!(p.need_status(0, Need::WholeCore, 5.0e11).1, 5.2e11);
+        assert_eq!(p.advance(0.0, &mut none), vec!["Hollow moon"]);
+        assert!(p.next().is_none());
+    }
+}

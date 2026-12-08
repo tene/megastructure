@@ -5,6 +5,7 @@
 use crate::net::{self, BuildRequest, GameState, LinkRequest, RemoveRequest, is_authority};
 use crate::palette;
 use crate::player::{Player, Tool, ToolMode};
+use crate::progress::Progress;
 use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -12,6 +13,7 @@ use bevy_replicon::prelude::*;
 use flow::{EdgeId, Factory, Item, NodeId};
 use planet::Resource;
 use serde::{Deserialize, Serialize};
+use std::f32::consts::FRAC_PI_2;
 use std::fmt::Write;
 
 /// Simulation rate for the factory and drills.
@@ -62,6 +64,7 @@ impl Plugin for FactoryPlugin {
                     follow_placed,
                     (hover, build_input, draw_previews).run_if(playing),
                     draw_conveyor_flow,
+                    draw_launches,
                 )
                     .chain(),
             );
@@ -95,6 +98,10 @@ pub enum MachineKind {
     Storage,
     /// Home of a robot swarm that digs its own pit.
     Hub,
+    /// Throws core metal into solar orbit.
+    Driver,
+    /// A much bigger launcher (a Lofstrom launch loop).
+    Loop,
 }
 
 impl MachineKind {
@@ -104,6 +111,20 @@ impl MachineKind {
             MachineKind::Smelter => "Smelter",
             MachineKind::Storage => "Storage silo",
             MachineKind::Hub => "Swarm hub",
+            MachineKind::Driver => "Mass driver",
+            MachineKind::Loop => "Launch loop",
+        }
+    }
+
+    /// The number key that picks it for building.
+    pub fn key(self) -> u8 {
+        match self {
+            MachineKind::Drill => 3,
+            MachineKind::Smelter => 4,
+            MachineKind::Storage => 5,
+            MachineKind::Hub => 7,
+            MachineKind::Driver => 8,
+            MachineKind::Loop => 9,
         }
     }
 }
@@ -302,6 +323,8 @@ pub fn spawn_machine(
         MachineKind::Smelter => factory.smelter(),
         MachineKind::Storage => factory.storage(STORAGE_CAPACITY),
         MachineKind::Hub => factory.source(HUB_HOPPER),
+        // Launchers draw core metal from the team inventory, not belts.
+        MachineKind::Driver | MachineKind::Loop => factory.storage(0.0),
     };
     let mut e = commands.spawn((
         Machine { kind },
@@ -430,6 +453,48 @@ fn dress_machines(
                         Vec3::new(0.0, 6.9, 0.0),
                         Vec3::new(0.7, 0.4, 0.7),
                     ));
+                });
+            }
+            MachineKind::Driver | MachineKind::Loop => {
+                let (len, thick, angle) = launcher_shape(m.kind);
+                let dir = launch_dir_local(m.kind);
+                let rail = Quat::from_rotation_x(-angle);
+                e.with_children(|c| {
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(0.0, thick * 0.5, 0.0),
+                        Vec3::new(thick * 5.0, thick, thick * 5.0),
+                    ));
+                    let mut r = part(
+                        &assets.cube,
+                        3,
+                        Vec3::Y * thick + dir * len * 0.5,
+                        Vec3::new(thick, thick * 0.6, len),
+                    );
+                    r.2.rotation = rail;
+                    c.spawn(r);
+                    // Supports, and glowing coils along the rail.
+                    for f in [0.35f32, 0.7] {
+                        let top = Vec3::Y * thick + dir * len * f;
+                        c.spawn(part(
+                            &assets.cube,
+                            3,
+                            Vec3::new(0.0, top.y * 0.5, top.z),
+                            Vec3::new(thick * 0.5, top.y, thick * 0.5),
+                        ));
+                    }
+                    for i in 1..=6 {
+                        let at = Vec3::Y * thick + dir * len * (i as f32 / 7.0);
+                        let mut coil = part(
+                            &assets.cylinder,
+                            5,
+                            at,
+                            Vec3::new(thick * 2.0, thick * 0.4, thick * 2.0),
+                        );
+                        coil.2.rotation = rail * Quat::from_rotation_x(FRAC_PI_2);
+                        c.spawn(coil);
+                    }
                 });
             }
             MachineKind::Storage => {
@@ -673,6 +738,14 @@ fn machine_status(
                 fmt_kg(node.output.total())
             );
         }
+        MachineKind::Driver | MachineKind::Loop => {
+            let _ = writeln!(
+                s,
+                "  Throws up to {}/s of core metal from the team inventory into orbit",
+                fmt_kg(crate::progress::launch_rate(kind))
+            );
+            return;
+        }
         MachineKind::Storage => {
             let _ = writeln!(
                 s,
@@ -734,6 +807,7 @@ fn build_input(
     cursor: Query<&CursorOptions, With<PrimaryWindow>>,
     mut tool: ResMut<Tool>,
     machines: Query<(Entity, &Placed, &Machine)>,
+    progress: Query<&Progress>,
 ) {
     if cursor
         .single()
@@ -756,6 +830,10 @@ fn build_input(
     match tool.mode {
         ToolMode::Build(kind) => {
             let Some(target) = tool.target else { return };
+            if !progress.single().is_ok_and(|p| p.unlocked(kind)) {
+                tool.last_action = format!("{} is locked: see GOAL", kind.name());
+                return;
+            }
             commands.client_trigger(BuildRequest {
                 kind,
                 point: target.into(),
@@ -791,11 +869,15 @@ fn on_build(
     mut factory: ResMut<FactoryRes>,
     planet: Option<Res<PlanetRes>>,
     machines: Query<&Placed, With<Machine>>,
+    progress: Query<&Progress>,
 ) {
     let Some(planet) = planet else { return };
     let target = Vec3::from(req.point);
     let clear = machines.iter().all(|p| p.pos().distance(target) > 5.5);
-    let text = if clear {
+    let unlocked = progress.single().is_ok_and(|p| p.unlocked(req.kind));
+    let text = if !unlocked {
+        format!("{} is locked: see GOAL", req.kind.name())
+    } else if clear {
         spawn_machine(&mut commands, &mut factory, &planet, req.kind, target);
         format!("Built {}", req.kind.name())
     } else {
@@ -937,6 +1019,53 @@ fn draw_conveyor_flow(
                 gizmos.cube(tf, color);
             }
             i += 1;
+        }
+    }
+}
+
+/// Rail length, thickness and elevation of a launcher.
+fn launcher_shape(kind: MachineKind) -> (f32, f32, f32) {
+    match kind {
+        MachineKind::Loop => (90.0, 2.0, 0.45),
+        _ => (30.0, 0.8, 0.6),
+    }
+}
+
+/// Which way a launcher's rail points, in its own frame.
+fn launch_dir_local(kind: MachineKind) -> Vec3 {
+    let (_, _, angle) = launcher_shape(kind);
+    Vec3::new(0.0, angle.sin(), angle.cos())
+}
+
+/// Glowing slugs of core metal racing up each launcher while the team is
+/// launching.
+fn draw_launches(
+    time: Res<Time>,
+    progress: Query<&Progress>,
+    machines: Query<(&Machine, &Placed)>,
+    mut gizmos: Gizmos<FlowGizmos>,
+) {
+    let Ok(p) = progress.single() else { return };
+    if p.launch_rate <= 0.0 {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let color = Color::srgb(1.0, 0.55, 0.15);
+    for (m, placed) in &machines {
+        if !matches!(m.kind, MachineKind::Driver | MachineKind::Loop) {
+            continue;
+        }
+        let (len, thick, _) = launcher_shape(m.kind);
+        let frame = surface_frame(placed.pos());
+        let start = frame.translation + frame.up() * thick * 1.6;
+        let dir = frame.rotation * launch_dir_local(m.kind);
+        // Slugs accelerate along the rail and fly on out of sight.
+        let reach = len * 12.0;
+        for i in 0..12 {
+            let f = (t * 0.6 + i as f32 / 12.0).fract();
+            let d = reach * f * f;
+            let a = start + dir * d;
+            gizmos.line(a, a + dir * (1.0 + d * 0.05), color);
         }
     }
 }

@@ -18,6 +18,8 @@ pub const IRON: Color = Color::srgb(0.72, 0.26, 0.12);
 pub const ILMENITE: Color = Color::srgb(0.16, 0.24, 0.48);
 pub const ICE: Color = Color::srgb(0.70, 0.92, 1.0);
 /// Iron-oxide staining on ground above shallow iron (a gossan).
+/// Dark regolith over mare basalt.
+pub const MARE: Color = Color::srgb(0.36, 0.37, 0.4);
 pub const RUST: Color = Color::srgb(0.66, 0.34, 0.17);
 pub const FROST: Color = Color::srgb(0.88, 0.95, 1.0);
 
@@ -40,7 +42,9 @@ pub fn surface_color(s: &SurfaceInfo) -> [f32; 4] {
     ];
     let (frac, ore_color) = ores.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     let t = (frac * 2.2).min(0.85);
+    // Mare regolith is dark, from the basalt beneath it.
     let c = base
+        .mix(&MARE.to_linear(), s.hints.mare * 0.65)
         .mix(&ore_color.to_linear(), t)
         .mix(&RUST.to_linear(), s.hints.rust * 0.5)
         .mix(&FROST.to_linear(), s.hints.frost * 0.8);

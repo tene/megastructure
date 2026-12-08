@@ -97,6 +97,8 @@ impl Deposit {
 pub struct SurfaceHints {
     pub rust: f32,
     pub frost: f32,
+    /// Dark mare ground (set by the planet, not by deposits).
+    pub mare: f32,
 }
 
 /// Small deterministic random generator (SplitMix64).
@@ -137,9 +139,11 @@ struct Recipe {
     grade: (f32, f32),
     flatten: f32,
     lat: (f32, f32),
+    /// Only in maria, where basalt comes up near the surface.
+    mare_only: bool,
 }
 
-const RECIPES: [Recipe; 4] = [
+const RECIPES: [Recipe; 5] = [
     // Large, low-grade iron bodies in the crust.
     Recipe {
         kind: OreKind::Iron,
@@ -149,6 +153,7 @@ const RECIPES: [Recipe; 4] = [
         grade: (0.3, 0.45),
         flatten: 1.3,
         lat: (0.0, 0.85),
+        mare_only: false,
     },
     // Small, rich iron pockets: worth chasing.
     Recipe {
@@ -159,6 +164,7 @@ const RECIPES: [Recipe; 4] = [
         grade: (0.7, 0.85),
         flatten: 1.0,
         lat: (0.0, 0.9),
+        mare_only: false,
     },
     // Big ilmenite (titanium) bodies, deep in the basalt.
     Recipe {
@@ -169,6 +175,19 @@ const RECIPES: [Recipe; 4] = [
         grade: (0.22, 0.32),
         flatten: 1.6,
         lat: (0.0, 0.9),
+        mare_only: false,
+    },
+    // Shallow, lower-grade ilmenite in mare basalt, like the high-titanium
+    // basalts of the Moon's maria.
+    Recipe {
+        kind: OreKind::Ilmenite,
+        per_km2: 2.0,
+        radius: (12.0, 30.0),
+        depth: (8.0, 30.0),
+        grade: (0.12, 0.2),
+        flatten: 1.5,
+        lat: (0.0, 0.9),
+        mare_only: true,
     },
     // Ice lenses in cold polar ground.
     Recipe {
@@ -179,19 +198,35 @@ const RECIPES: [Recipe; 4] = [
         grade: (0.5, 0.7),
         flatten: 3.0,
         lat: (0.62, 0.97),
+        mare_only: false,
     },
 ];
 
 /// Places a planet's deposits. `base_height` gives the original surface
 /// radius in a direction.
-pub fn generate(seed: u32, radius: f32, base_height: impl Fn(DVec3) -> f32) -> Vec<Deposit> {
+pub fn generate(
+    seed: u32,
+    radius: f32,
+    base_height: impl Fn(DVec3) -> f32,
+    mare: impl Fn(DVec3) -> f32,
+) -> Vec<Deposit> {
     let mut rng = Rng(seed as u64 ^ 0xd1b5_4a32_d192_ed03);
     let area_km2 = 4.0 * std::f32::consts::PI * (radius / 1000.0).powi(2);
     let mut out = Vec::new();
     for r in &RECIPES {
         let count = (r.per_km2 * area_km2).round() as usize;
         for _ in 0..count {
-            let dir = rng.dir(r.lat.0, r.lat.1);
+            let mut dir = rng.dir(r.lat.0, r.lat.1);
+            if r.mare_only {
+                let mut tries = 0;
+                while mare(dir) < 0.8 && tries < 200 {
+                    dir = rng.dir(r.lat.0, r.lat.1);
+                    tries += 1;
+                }
+                if mare(dir) < 0.8 {
+                    continue;
+                }
+            }
             let size = rng.range(r.radius.0, r.radius.1);
             let depth = rng.range(r.depth.0, r.depth.1).min(radius * 0.4);
             let surface = base_height(dir);
@@ -263,11 +298,11 @@ mod tests {
 
     #[test]
     fn generation_is_deterministic_and_sized() {
-        let a = generate(5, 1000.0, |_| 1000.0);
-        let b = generate(5, 1000.0, |_| 1000.0);
+        let a = generate(5, 1000.0, |_| 1000.0, |_| 1.0);
+        let b = generate(5, 1000.0, |_| 1000.0, |_| 1.0);
         assert_eq!(a, b);
-        // About 8 per km^2 on a 12.6 km^2 moon.
-        assert!(a.len() > 70 && a.len() < 140, "{}", a.len());
+        // About 10 per km^2 on a 12.6 km^2 moon.
+        assert!(a.len() > 95 && a.len() < 165, "{}", a.len());
         assert!(a.iter().any(|d| d.kind == OreKind::Ice));
         assert!(
             a.iter()
@@ -278,7 +313,7 @@ mod tests {
 
     #[test]
     fn anomalies_point_at_nearby_deposits() {
-        let deps = generate(9, 1000.0, |_| 1000.0);
+        let deps = generate(9, 1000.0, |_| 1000.0, |_| 1.0);
         let d = deps.iter().find(|d| d.radius > 20.0).unwrap();
         let above = d.centre.normalize() * 1000.0;
         let a = strongest_anomaly(&deps, above, 300.0, 1e-4).expect("signal above a deposit");
@@ -288,7 +323,7 @@ mod tests {
 
     #[test]
     fn deposits_are_rich_inside_and_empty_outside() {
-        for d in generate(9, 1000.0, |_| 1000.0) {
+        for d in generate(9, 1000.0, |_| 1000.0, |_| 1.0) {
             assert!(d.grade_at(d.centre) > 0.5 * d.grade, "{d:?}");
             let far = d.centre + d.centre.any_orthonormal_vector() * d.radius * 2.0;
             assert_eq!(d.grade_at(far), 0.0);

@@ -10,7 +10,10 @@
 //!   `orbit` (the whole moon), `prospect` (scanner out, above rust-stained
 //!   ground over a shallow iron deposit) or `factory` (a drill on that
 //!   deposit feeding a smelter and a silo), `swarm` (above a new swarm
-//!   hub) or `core` (over a swarm pit that has reached the molten core).
+//!   hub), `core` (over a swarm pit that has reached the molten core, with
+//!   a mass driver) or `dyson` (the same, looking up at the sun).
+//! - `MEGA_MILESTONE=n` starts with n goals reached; `MEGA_LAUNCHED=kg`
+//!   starts with that much of the Dyson swarm built.
 //! - `MEGA_TOOL`: `scan` to start with the scanner out.
 //! - `MEGA_TIME_SCALE`: run the world this many times faster.
 //! - `MEGA_SCREENSHOT`: save a screenshot to this path after the world has
@@ -23,6 +26,8 @@ mod hud;
 mod net;
 mod palette;
 mod player;
+mod progress;
+mod sky;
 mod swarm;
 mod terrain;
 
@@ -68,6 +73,8 @@ fn main() -> AppExit {
             hud::HudPlugin,
             compass::CompassPlugin,
             core::CorePlugin,
+            progress::ProgressPlugin,
+            sky::SkyPlugin,
         ))
         .add_systems(Startup, spawn_sun)
         .add_systems(
@@ -101,7 +108,7 @@ fn spawn_sun(mut commands: Commands, mut time: ResMut<Time<Virtual>>) {
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::default().looking_to(Vec3::new(-0.8, -0.35, -0.5), Vec3::Y),
+        Transform::default().looking_to(-sky::SUN_DIR, Vec3::Y),
     ));
 }
 
@@ -119,7 +126,7 @@ fn setup(
 ) {
     let joined = *role == Role::Client;
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
-    if joined && !matches!(view.as_str(), "factory" | "swarm" | "core") {
+    if joined && !matches!(view.as_str(), "factory" | "swarm" | "core" | "dyson") {
         // Near the host's start, a few metres apart from everyone else.
         let up = SPAWN_DIR.normalize();
         let side = up.any_orthonormal_vector();
@@ -160,6 +167,23 @@ fn setup(
                 if let Ok(mut p) = q.single_mut(world) {
                     let up = p.up();
                     p.forward = (hub - up * hub.dot(up)).normalize();
+                }
+            });
+        }
+        "dyson" => {
+            // Where the sun is low in the sky, looking at it and the swarm
+            // around it over the horizon.
+            let sun = sky::SUN_DIR.normalize();
+            let side = sun.cross(SPAWN_DIR).normalize();
+            let dir = (sun * 0.2 + side.cross(sun) * 0.98).normalize();
+            spawn_player(&mut commands, &planet, dir, true, 30.0, 0.0);
+            commands.queue(move |world: &mut World| {
+                let mut q = world.query::<&mut Player>();
+                if let Ok(mut p) = q.single_mut(world) {
+                    let up = p.up();
+                    let sun = sky::SUN_DIR.normalize();
+                    p.forward = (sun - up * sun.dot(up)).normalize();
+                    p.pitch = sun.dot(up).asin() - 0.2;
                 }
             });
         }
@@ -266,7 +290,7 @@ fn demo_factory(
     mut fac: ResMut<factory::FactoryRes>,
 ) {
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
-    if view == "swarm" || view == "core" {
+    if view == "swarm" || view == "core" || view == "dyson" {
         let dir = SPAWN_DIR.normalize();
         factory::spawn_machine(
             &mut commands,
@@ -275,7 +299,18 @@ fn demo_factory(
             factory::MachineKind::Hub,
             dir * planet.spec.radius,
         );
-        if view == "core" {
+        if view != "swarm" {
+            // A mass driver on the rim, ready to launch what the swarm pumps.
+            let side = dir.any_orthonormal_vector();
+            // Outside the pit's rim, once it reaches the core.
+            let at = (dir + side * (470.0 / planet.spec.radius)).normalize();
+            factory::spawn_machine(
+                &mut commands,
+                &mut fac,
+                &planet,
+                factory::MachineKind::Driver,
+                at * planet.spec.radius,
+            );
             // A pit already down to the melt (the first hub's excavation
             // is number 0).
             let op = TerrainOp::Excavate {
