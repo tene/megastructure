@@ -123,6 +123,21 @@ as they would mDNS; `join ADDRESS` still works there. The host shows its
 address on the HUD, and your firewall may ask to allow the game the first
 time you host.
 
+If joining fails with "Couldn't reach" (or renet's "client has no more
+servers to connect"), the host never answered.
+
+- **macOS 15 and later:** apps need Local Network permission to talk to
+  other computers on your network, and a program started from a terminal
+  counts as the terminal app. On both computers, allow Terminal (or iTerm,
+  VS Code, ...) in System Settings, Privacy & Security, Local Network, then
+  restart it. Apple's own tools such as `nc` are exempt, so they work even
+  when the game can't.
+- **Firewall:** the game uses only UDP 5000-5001. macOS: System Settings,
+  Network, Firewall, Options, allow `target/release/megastructure`. Linux
+  with ufw: `sudo ufw allow 5000:5001/udp`. Windows: allow the app on
+  private networks.
+- Clocks more than five minutes apart also make the host ignore joins.
+
 `MEGA_TEST=actions` makes a player dig a hole and build a silo in front of
 them a moment after loading, which exercises the request path.
 
