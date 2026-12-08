@@ -24,16 +24,22 @@ pub enum Item {
     IronIngot,
     Titanium,
     Water,
+    /// Structural frames, pressed from iron.
+    Frame,
+    /// Motors and joints: iron and titanium.
+    Actuator,
 }
 
 impl Item {
-    pub const ALL: [Item; 6] = [
+    pub const ALL: [Item; 8] = [
         Item::IronOre,
         Item::Ilmenite,
         Item::WaterIce,
         Item::IronIngot,
         Item::Titanium,
         Item::Water,
+        Item::Frame,
+        Item::Actuator,
     ];
 
     pub fn name(self) -> &'static str {
@@ -44,40 +50,74 @@ impl Item {
             Item::IronIngot => "Iron ingots",
             Item::Titanium => "Titanium",
             Item::Water => "Water",
+            Item::Frame => "Iron frames",
+            Item::Actuator => "Actuators",
         }
     }
 }
 
-/// Converts `input` into `output`: `yield_` kg of output per kg of input, at
-/// up to `rate` kg of input per second.
+/// Turns `inputs` into `out` kg of `output`, one batch at a time, at up
+/// to `rate` batches per second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recipe {
-    pub input: Item,
+    pub name: &'static str,
+    /// kg of each input per batch.
+    pub inputs: &'static [(Item, f64)],
     pub output: Item,
-    pub yield_: f64,
+    /// kg of output per batch.
+    pub out: f64,
     pub rate: f64,
 }
 
-/// Smelter recipes. Yields roughly follow the metal content of the ores
-/// (magnetite is ~70% iron, ilmenite ~30% titanium).
+impl Recipe {
+    pub fn uses(&self, item: Item) -> bool {
+        self.inputs.iter().any(|&(i, _)| i == item)
+    }
+}
+
+/// Smelter recipes, one kg of ore per batch. Yields roughly follow the
+/// metal content of the ores (magnetite is ~70% iron, ilmenite ~30%
+/// titanium).
 pub const SMELTER_RECIPES: [Recipe; 3] = [
     Recipe {
-        input: Item::IronOre,
+        name: "Iron ingots",
+        inputs: &[(Item::IronOre, 1.0)],
         output: Item::IronIngot,
-        yield_: 0.6,
+        out: 0.6,
         rate: 400.0,
     },
     Recipe {
-        input: Item::Ilmenite,
+        name: "Titanium",
+        inputs: &[(Item::Ilmenite, 1.0)],
         output: Item::Titanium,
-        yield_: 0.3,
+        out: 0.3,
         rate: 300.0,
     },
     Recipe {
-        input: Item::WaterIce,
+        name: "Water",
+        inputs: &[(Item::WaterIce, 1.0)],
         output: Item::Water,
-        yield_: 1.0,
+        out: 1.0,
         rate: 600.0,
+    },
+];
+
+/// Assembler recipes. An assembler makes one of these at a time, chosen by
+/// the player.
+pub const ASSEMBLER_RECIPES: [Recipe; 2] = [
+    Recipe {
+        name: "Iron frames",
+        inputs: &[(Item::IronIngot, 1.0)],
+        output: Item::Frame,
+        out: 1.0,
+        rate: 100.0,
+    },
+    Recipe {
+        name: "Actuators",
+        inputs: &[(Item::IronIngot, 2.0), (Item::Titanium, 1.0)],
+        output: Item::Actuator,
+        out: 3.0,
+        rate: 20.0,
     },
 ];
 
@@ -124,8 +164,12 @@ pub struct EdgeId(pub u32);
 pub enum NodeKind {
     /// Holds whatever is injected into it (a drill). Output only.
     Source,
-    /// Converts input to output with the first recipe it has input for.
-    Converter { recipes: Vec<Recipe> },
+    /// Converts input to output: with the selected recipe, or else the
+    /// first one it has every input for.
+    Converter {
+        recipes: Vec<Recipe>,
+        selected: Option<usize>,
+    },
     /// One shared inventory that conveyors can both fill and drain.
     Storage,
     /// Takes in only the listed items (kept in its input, for the game to
@@ -161,6 +205,24 @@ impl Node {
         }
     }
 
+    /// Room for `item` in the input. A converter splits its input between
+    /// the items its recipes use, so one plentiful input can't crowd out
+    /// another.
+    fn room_for(&self, item: Item) -> f64 {
+        let total = self.input_space();
+        let NodeKind::Converter { recipes, .. } = &self.kind else {
+            return total;
+        };
+        let mut kinds: Vec<Item> = recipes
+            .iter()
+            .flat_map(|r| r.inputs.iter().map(|&(i, _)| i))
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        let share = self.input_capacity / kinds.len().max(1) as f64;
+        (share - self.input.get(item)).max(0.0).min(total)
+    }
+
     fn input_space(&self) -> f64 {
         (self.input_capacity - self.input.total()).max(0.0)
     }
@@ -170,7 +232,10 @@ impl Node {
         match &self.kind {
             NodeKind::Source => false,
             NodeKind::Storage => true,
-            NodeKind::Converter { recipes } => recipes.iter().any(|r| r.input == item),
+            NodeKind::Converter { recipes, selected } => match selected {
+                Some(i) => recipes.get(*i).is_some_and(|r| r.uses(item)),
+                None => recipes.iter().any(|r| r.uses(item)),
+            },
             NodeKind::Depot { accepts } => accepts.contains(&item),
         }
     }
@@ -229,10 +294,35 @@ impl Factory {
         self.add_node(
             NodeKind::Converter {
                 recipes: SMELTER_RECIPES.to_vec(),
+                selected: None,
             },
             2000.0,
             2000.0,
         )
+    }
+
+    pub fn assembler(&mut self) -> NodeId {
+        self.add_node(
+            NodeKind::Converter {
+                recipes: ASSEMBLER_RECIPES.to_vec(),
+                selected: Some(0),
+            },
+            2000.0,
+            2000.0,
+        )
+    }
+
+    /// Picks a converter's recipe (None: whatever it has input for).
+    /// Returns the recipe now selected.
+    pub fn select_recipe(&mut self, id: NodeId, recipe: Option<usize>) -> Option<Recipe> {
+        let n = self.node_mut(id)?;
+        let NodeKind::Converter { recipes, selected } = &mut n.kind else {
+            return None;
+        };
+        *selected = recipe.filter(|&i| i < recipes.len());
+        let r = selected.map(|i| recipes[i]);
+        n.active_recipe = r;
+        r
     }
 
     pub fn depot(&mut self, accepts: &[Item], input: f64, output: f64) -> NodeId {
@@ -340,25 +430,30 @@ impl Factory {
 
         // 1. Machines convert input to output.
         for n in self.nodes.iter_mut().flatten() {
-            let NodeKind::Converter { recipes } = &n.kind else {
+            let NodeKind::Converter { recipes, selected } = &n.kind else {
                 continue;
             };
             let out_space = (n.output_capacity - n.output.total()).max(0.0);
             let mut produced = 0.0;
             let mut used = None;
-            for r in recipes {
-                let have = n.input.get(r.input);
-                if have <= 0.0 {
-                    continue;
+            let has_all = |r: &Recipe| r.inputs.iter().all(|&(i, _)| n.input.get(i) > 0.0);
+            let recipe = match selected {
+                Some(i) => recipes.get(*i).filter(|r| has_all(r)),
+                None => recipes.iter().find(|r| has_all(r)),
+            };
+            if let Some(r) = recipe.copied() {
+                let mut batches = (r.rate * dt).min(out_space / r.out);
+                for &(item, kg) in r.inputs {
+                    batches = batches.min(n.input.get(item) / kg);
                 }
-                let amount = (r.rate * dt).min(have).min(out_space / r.yield_);
-                if amount > 0.0 {
-                    n.input.add(r.input, -amount);
-                    n.output.add(r.output, amount * r.yield_);
-                    produced = amount * r.yield_ / dt;
-                    used = Some(*r);
+                if batches > 0.0 {
+                    for &(item, kg) in r.inputs {
+                        n.input.add(item, -batches * kg);
+                    }
+                    n.output.add(r.output, batches * r.out);
+                    produced = batches * r.out / dt;
+                    used = Some(r);
                 }
-                break;
             }
             n.active_recipe = used.or(n.active_recipe);
             n.produced_rate += (produced - n.produced_rate) * smooth;
@@ -392,7 +487,8 @@ impl Factory {
     /// moved and the total amount.
     fn move_along(&mut self, edge: &Edge, dt: f64) -> Option<(Item, f64)> {
         let (fi, ti) = (edge.from.0 as usize, edge.to.0 as usize);
-        let to_space = self.nodes.get(ti)?.as_ref()?.input_space();
+        let to_node = self.nodes.get(ti)?.as_ref()?;
+        let to_space = to_node.input_space();
         let budget = (edge.capacity * dt).min(to_space);
         if budget <= 1e-12 {
             return None;
@@ -405,7 +501,12 @@ impl Factory {
             &from.output
         };
         // Items the destination wants, split evenly over what's available.
-        let wanted: Vec<(Item, f64)> = from_box.iter().filter(|&(i, _)| to.accepts(i)).collect();
+        let wanted: Vec<(Item, f64)> = from_box
+            .iter()
+            .filter(|&(i, _)| to.accepts(i))
+            .map(|(i, kg)| (i, kg.min(to.room_for(i))))
+            .filter(|&(_, kg)| kg > 1e-12)
+            .collect();
         if wanted.is_empty() {
             return None;
         }
@@ -463,6 +564,32 @@ mod tests {
         assert!((h.input.get(Item::Titanium) - 50.0).abs() < 1e-6);
         assert_eq!(h.input.get(Item::Water), 0.0);
         assert!((f.node(silo).unwrap().input.get(Item::IronOre) - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn assemblers_mix_inputs_without_one_crowding_out_the_other() {
+        let mut f = Factory::new();
+        let iron = f.source(1e6);
+        let ti = f.source(1e6);
+        let asm = f.assembler();
+        let silo = f.storage(1e6);
+        f.connect(iron, asm, 600.0).unwrap();
+        f.connect(ti, asm, 600.0).unwrap();
+        f.connect(asm, silo, 600.0).unwrap();
+        assert_eq!(
+            f.select_recipe(asm, Some(1)).unwrap().output,
+            Item::Actuator
+        );
+        // Iron arrives first and in bulk; titanium only later.
+        f.inject(iron, Item::IronIngot, 100_000.0);
+        run(&mut f, 10.0, |_| {});
+        f.inject(ti, Item::Titanium, 300.0);
+        run(&mut f, 30.0, |_| {});
+        let made = f.node(silo).unwrap().input.get(Item::Actuator);
+        assert!((made - 900.0).abs() < 1.0, "{made}");
+        // Frames don't take titanium.
+        f.select_recipe(asm, Some(0));
+        assert!(!f.node(asm).unwrap().accepts(Item::Titanium));
     }
 
     #[test]

@@ -182,6 +182,13 @@ pub struct RemoveRequest {
     pub machine: Entity,
 }
 
+/// Step a smelter or assembler on to its next recipe.
+#[derive(Event, MapEntities, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct RecipeRequest {
+    #[entities]
+    pub machine: Entity,
+}
+
 /// The host's answer to a request, for the requester's HUD.
 #[derive(Event, Serialize, Deserialize, Clone, Debug)]
 pub struct ActionResult(pub String);
@@ -234,6 +241,7 @@ impl Plugin for NetPlugin {
             .add_client_event::<BuildRequest>(Channel::Ordered)
             .add_mapped_client_event::<LinkRequest>(Channel::Ordered)
             .add_mapped_client_event::<RemoveRequest>(Channel::Ordered)
+            .add_mapped_client_event::<RecipeRequest>(Channel::Ordered)
             .add_server_event::<ActionResult>(Channel::Ordered)
             .add_server_message::<TerrainSync>(Channel::Ordered)
             .init_resource::<NetStatus>()

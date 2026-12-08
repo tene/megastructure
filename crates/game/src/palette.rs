@@ -60,5 +60,7 @@ pub fn item_color(item: flow::Item) -> Color {
         flow::Item::IronIngot => Color::srgb(0.72, 0.74, 0.78),
         flow::Item::Titanium => Color::srgb(0.85, 0.88, 0.95),
         flow::Item::Water => Color::srgb(0.25, 0.55, 0.95),
+        flow::Item::Frame => Color::srgb(0.55, 0.58, 0.62),
+        flow::Item::Actuator => Color::srgb(0.95, 0.6, 0.2),
     }
 }

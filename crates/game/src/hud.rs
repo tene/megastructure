@@ -303,7 +303,8 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  X remove
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler
+R change recipe  X remove
 F fly (Space/Ctrl up/down)",
     );
     text.0 = s;

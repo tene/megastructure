@@ -69,6 +69,22 @@ hopper or the smelter backs up, the drill pauses.
 
 `MEGA_VIEW=factory` starts next to a running drill, smelter and silo.
 
+## Crafting
+
+![Drill, smelter, assembler and silo in a line](docs/images/assembler.png)
+
+An **assembler** (key 0) makes parts from ingots, one recipe at a time.
+Point at it and press **R** to change recipe:
+
+| Recipe | In | Out | Rate |
+| --- | --- | --- | --- |
+| Iron frames | 1 kg iron ingots | 1 kg frames | 100 kg/s |
+| Actuators | 2 kg iron ingots + 1 kg titanium | 3 kg actuators | 60 kg/s |
+
+**R** also works on smelters, which otherwise smelt whatever they're fed.
+A machine with several inputs keeps room for each, so a flood of one
+can't starve the others.
+
 ## Robot swarms
 
 ![A swarm hub's robots working a new terraced pit](docs/images/swarm.png)
@@ -105,10 +121,9 @@ Each has 8 levels, and each level costs 2.5 times the last, starting at
 swarm reaches the core many times sooner. Point at a hub to see its
 levels and what the next one needs.
 
-Bigger machines cost materials from the storage silos: a swarm hub costs
-1 t of iron ingots, a mass driver 10 t of ingots and 1 t of titanium, and
-a launch loop 100 t of ingots and 20 t of titanium. The build line shows
-the cost.
+Bigger machines cost parts from the storage silos: a swarm hub costs 1 t
+of frames, a mass driver 5 t of frames and 1.5 t of actuators, and a launch
+loop 50 t of frames and 15 t of actuators. The build line shows the cost.
 
 ## The molten core
 
@@ -142,8 +157,8 @@ paid for out of the storage silos as material arrives, or by launching
 core metal, and unlocks something bigger:
 
 1. **Foundry**: 2 t of iron ingots in silos. Unlocks the swarm hub (7).
-2. **Launch rail**: 20 t of iron ingots and 2 t of titanium (smelt
-   ilmenite: look for it under the dark maria, see below). Unlocks the
+2. **Launch rail**: 10 t of frames and 3 t of actuators (actuators need
+   titanium: look for ilmenite under the dark maria, see below). Unlocks the
    mass driver (8), which throws up to 100 t/s of core metal from the team
    inventory into orbit around the sun.
 3. **First collectors**: launch 10 kt. Unlocks the launch loop (9), a

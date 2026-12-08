@@ -43,10 +43,10 @@ pub const MILESTONES: [Milestone; 5] = [
     },
     Milestone {
         name: "Launch rail",
-        blurb: "A mass driver needs iron rails and titanium coils. Ilmenite (titanium ore) lies shallow under the dark maria.",
+        blurb: "A mass driver needs frames for its rails and actuators for its coils. Build an assembler (0); smelt titanium from the ilmenite under the dark maria.",
         needs: &[
-            Need::Silo(Item::IronIngot, 20_000.0),
-            Need::Silo(Item::Titanium, 2_000.0),
+            Need::Silo(Item::Frame, 10_000.0),
+            Need::Silo(Item::Actuator, 3_000.0),
         ],
         unlocks: &[MachineKind::Driver],
     },
@@ -73,10 +73,13 @@ pub const MILESTONES: [Milestone; 5] = [
 /// What a machine costs to build, taken from the storage silos.
 pub fn build_cost(kind: MachineKind) -> &'static [(Item, f64)] {
     match kind {
-        MachineKind::Hub => &[(Item::IronIngot, 1_000.0)],
-        MachineKind::Driver => &[(Item::IronIngot, 10_000.0), (Item::Titanium, 1_000.0)],
-        MachineKind::Loop => &[(Item::IronIngot, 100_000.0), (Item::Titanium, 20_000.0)],
-        MachineKind::Drill | MachineKind::Smelter | MachineKind::Storage => &[],
+        MachineKind::Hub => &[(Item::Frame, 1_000.0)],
+        MachineKind::Driver => &[(Item::Frame, 5_000.0), (Item::Actuator, 1_500.0)],
+        MachineKind::Loop => &[(Item::Frame, 50_000.0), (Item::Actuator, 15_000.0)],
+        MachineKind::Drill
+        | MachineKind::Smelter
+        | MachineKind::Assembler
+        | MachineKind::Storage => &[],
     }
 }
 
@@ -369,10 +372,10 @@ mod tests {
         assert_eq!(p.advance(1e12, &mut take), vec!["Foundry"]);
         assert!(p.unlocked(MachineKind::Hub));
         assert!(!p.unlocked(MachineKind::Driver));
-        // The rest of the ingots went toward the next milestone, but
-        // there's no titanium yet.
+        // The next milestone wants parts, not ingots.
         assert_eq!(p.reached, 1);
-        assert_eq!(p.paid[0], 9_500.0);
+        assert_eq!(p.paid, [0.0; 4]);
+        assert_eq!(ingots, 9_500.0);
     }
 
     #[test]

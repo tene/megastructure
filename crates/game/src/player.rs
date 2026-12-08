@@ -244,6 +244,7 @@ fn adjust_tool(
         (KeyCode::Digit7, MachineKind::Hub),
         (KeyCode::Digit8, MachineKind::Driver),
         (KeyCode::Digit9, MachineKind::Loop),
+        (KeyCode::Digit0, MachineKind::Assembler),
     ] {
         if keys.just_pressed(key) {
             tool.mode = ToolMode::Build(kind);

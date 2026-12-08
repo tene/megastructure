@@ -283,7 +283,8 @@ fn demo_deposit_dir(planet: &PlanetRes) -> Vec3 {
         .unwrap_or(SPAWN_DIR.normalize())
 }
 
-/// For `MEGA_VIEW=factory`: drill -> smelter -> silo, already running.
+/// For `MEGA_VIEW=factory`: drill -> smelter -> assembler -> silo, already
+/// running.
 fn demo_factory(
     mut commands: Commands,
     planet: Res<PlanetRes>,
@@ -352,10 +353,12 @@ fn demo_factory(
         target,
         (target + side * 14.0 / r).normalize(),
         (target + side * 28.0 / r).normalize(),
+        (target + side * 42.0 / r).normalize(),
     ];
     let kinds = [
         factory::MachineKind::Drill,
         factory::MachineKind::Smelter,
+        factory::MachineKind::Assembler,
         factory::MachineKind::Storage,
     ];
     let mut placed = Vec::new();
