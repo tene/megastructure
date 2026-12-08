@@ -9,7 +9,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
-use planet::{Planet, TileId, TileMesh};
+use planet::{EditResult, Planet, TileId, TileMesh};
+use serde::{Deserialize, Serialize};
 
 /// Tiles split while the camera is closer than this many tile-widths.
 const SPLIT_FACTOR: f32 = 1.6;
@@ -22,12 +23,14 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<TerrainEdited>()
             .init_resource::<TerrainTiles>()
+            .init_resource::<TerrainLog>()
             .add_systems(Startup, setup_material)
             .add_systems(
                 PostUpdate,
                 (mark_dirty, update_tiles)
                     .chain()
-                    .before(TransformSystems::Propagate),
+                    .before(TransformSystems::Propagate)
+                    .run_if(resource_exists::<PlanetRes>),
             );
     }
 }
@@ -41,6 +44,91 @@ pub struct PlanetRes(pub Planet);
 pub struct TerrainEdited {
     pub dir: DVec3,
     pub angle: f64,
+}
+
+/// One change to the terrain. Edits are deterministic, so the host sends
+/// these to everyone and each peer applies them to its own copy of the
+/// planet, instead of sending the changed terrain itself.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+pub enum TerrainOp {
+    /// A terraced pit, as dug by hand.
+    Dig {
+        centre: [f32; 3],
+        radius: f32,
+        depth: f32,
+    },
+    /// A steep-walled shaft, as dug by a drill.
+    Shaft {
+        centre: [f32; 3],
+        radius: f32,
+        depth: f32,
+    },
+    /// A mound of rubble.
+    Dump {
+        centre: [f32; 3],
+        radius: f32,
+        height: f32,
+    },
+}
+
+impl TerrainOp {
+    pub fn apply(&self, planet: &mut Planet) -> EditResult {
+        match *self {
+            TerrainOp::Dig {
+                centre,
+                radius,
+                depth,
+            } => planet.dig(centre.into(), radius, depth),
+            TerrainOp::Shaft {
+                centre,
+                radius,
+                depth,
+            } => planet.dig_shaft(centre.into(), radius, depth),
+            TerrainOp::Dump {
+                centre,
+                radius,
+                height,
+            } => planet.dump(centre.into(), radius, height),
+        }
+    }
+}
+
+/// Every terrain edit so far, in order: the host replays it to players who
+/// join later.
+#[derive(Resource, Default)]
+pub struct TerrainLog {
+    pub ops: Vec<TerrainOp>,
+}
+
+/// Applies an edit on the host: changes the planet, logs it for the other
+/// players, and queues the tiles it touched for rebuilding.
+pub fn edit_terrain(
+    planet: &mut Planet,
+    log: &mut TerrainLog,
+    edited: &mut MessageWriter<TerrainEdited>,
+    op: TerrainOp,
+) -> EditResult {
+    let r = apply_and_mark(planet, edited, op);
+    if r.samples_changed > 0 {
+        log.ops.push(op);
+    }
+    r
+}
+
+/// Applies an edit and queues the tiles it touched for rebuilding.
+pub fn apply_and_mark(
+    planet: &mut Planet,
+    edited: &mut MessageWriter<TerrainEdited>,
+    op: TerrainOp,
+) -> EditResult {
+    let r = op.apply(planet);
+    if r.samples_changed > 0 {
+        edited.write(TerrainEdited {
+            dir: r.affected_dir,
+            angle: r.affected_angle,
+        });
+    }
+    r
 }
 
 /// Marks the entity whose position drives level of detail.

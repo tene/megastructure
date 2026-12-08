@@ -68,6 +68,39 @@ hopper or the smelter backs up, the drill pauses.
 
 `MEGA_VIEW=factory` starts next to a running drill, smelter and silo.
 
+## Co-op
+
+![A second player's view: the host hovering over the shared factory](docs/images/coop.png)
+
+Running the game hosts a world that others on the same network can join.
+
+```sh
+cargo run --release                     # host (the default)
+cargo run --release -- join             # find a game on this network and join it
+cargo run --release -- join 192.168.1.20  # join a host directly (port 5000 by default)
+cargo run --release -- solo             # no networking
+```
+
+The host's game owns the world: it runs the terrain, the machines and the
+factory, and everyone else's game mirrors it. Players move themselves and
+send requests (dig here, build a drill there) that the host carries out.
+Machines, conveyors, other players and the team inventory are replicated
+with [bevy_replicon](https://github.com/simgine/bevy_replicon) over renet's
+UDP transport. Terrain edits are deterministic, so the host sends the edits
+rather than the terrain; a player who joins later gets the world seed and
+every edit so far.
+
+Finding a game: `join` broadcasts a small "anyone hosting?" packet on UDP
+port 5001 and the host answers with its game port (5000). That's the same
+idea as mDNS, without a dependency or a clash with the operating system's own
+mDNS responder. Networks that isolate wifi clients from each other block it,
+as they would mDNS; `join ADDRESS` still works there. The host shows its
+address on the HUD, and your firewall may ask to allow the game the first
+time you host.
+
+`MEGA_TEST=actions` makes a player dig a hole and build a silo in front of
+them a moment after loading, which exercises the request path.
+
 ## Layout
 
 - `crates/planet`: the terrain and geology kernel. Plain Rust (only `glam`),
@@ -79,7 +112,8 @@ hopper or the smelter backs up, the drill pauses.
   material as continuous amounts, so cost scales with machine count rather
   than with material moved.
 - `crates/game`: the Bevy app. Thin systems around the kernel: tile streaming,
-  first-person movement on a sphere, the dig tool and the HUD.
+  first-person movement on a sphere, the dig tool, machines, co-op (`net.rs`,
+  with LAN discovery in `net/discovery.rs`) and the HUD.
 
 ```sh
 cargo test -p planet -p flow

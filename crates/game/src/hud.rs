@@ -1,7 +1,8 @@
 //! On-screen readouts: planet mass and gravity, where you are, what you are
 //! pointing at, and what you have dug up.
 
-use crate::player::{Inventory, Player, SCAN_RANGE, SENSOR_RANGE, Tool, ToolMode, format_mass};
+use crate::net::{Avatar, GameState, NetStatus, TeamStats};
+use crate::player::{Player, SCAN_RANGE, SENSOR_RANGE, Tool, ToolMode, format_mass};
 use crate::terrain::PlanetRes;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
@@ -14,7 +15,13 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(Startup, setup)
-            .add_systems(Update, update);
+            .add_systems(
+                Update,
+                (
+                    update.run_if(in_state(GameState::Playing)),
+                    waiting.run_if(not(in_state(GameState::Playing))),
+                ),
+            );
     }
 }
 
@@ -46,16 +53,26 @@ fn setup(mut commands: Commands) {
     ));
 }
 
+/// Before the world arrives: just the connection status.
+fn waiting(net: Res<NetStatus>, mut text: Query<&mut Text, With<HudText>>) {
+    if let Ok(mut text) = text.single_mut()
+        && text.0 != net.0
+    {
+        text.0 = net.0.clone();
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn update(
     planet: Res<PlanetRes>,
     players: Query<&Player>,
     tool: Res<Tool>,
-    inventory: Res<Inventory>,
+    team: Query<&TeamStats>,
+    avatars: Query<&Avatar>,
+    net: Res<NetStatus>,
     mut text: Query<&mut Text, With<HudText>>,
     diagnostics: Res<DiagnosticsStore>,
     hover: Res<crate::factory::HoverInfo>,
-    stats: Res<crate::factory::FactoryStats>,
 ) {
     let (Ok(p), Ok(mut text)) = (players.single(), text.single_mut()) else {
         return;
@@ -73,8 +90,15 @@ fn update(
         .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
         .and_then(|d| d.smoothed());
     if let (Some(fps), Some(ms)) = (fps, frame_ms) {
-        let _ = writeln!(s, "{fps:.0} FPS ({ms:.1} ms)");
+        let _ = write!(s, "{fps:.0} FPS ({ms:.1} ms)   ");
     }
+    let players = avatars.iter().count().max(1);
+    let _ = writeln!(
+        s,
+        "{}   {players} player{}",
+        net.0,
+        if players == 1 { "" } else { "s" }
+    );
     let _ = writeln!(
         s,
         "STARTER MOON   seed {}   radius {:.0} m",
@@ -205,12 +229,13 @@ fn update(
     if !hover.0.is_empty() {
         s.push_str(&hover.0);
     }
-    s.push_str("\nINVENTORY\n");
-    if stats.tailings > 0.5 {
-        let _ = writeln!(s, "  Drill tailings  {}", format_mass(stats.tailings));
+    s.push_str("\nTEAM INVENTORY\n");
+    let team = team.single().cloned().unwrap_or_default();
+    if team.tailings > 0.5 {
+        let _ = writeln!(s, "  Drill tailings  {}", format_mass(team.tailings));
     }
     for res in Resource::ALL {
-        let kg = inventory.0.get(res);
+        let kg = team.mined[res.index()];
         if kg > 0.5 {
             let _ = writeln!(s, "  {:<14} {}", res.name(), format_mass(kg));
         }

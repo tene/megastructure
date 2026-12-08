@@ -19,8 +19,11 @@ Key decisions:
   worlds have almost no real gravity, so each planet gets a game gravitational
   constant that gives its chosen surface gravity, and gravity then falls as
   mass is removed.
-- **Co-op later.** Server-authoritative, with terrain synced as edit
-  operations on top of the shared seed.
+- **Co-op.** A listen server: the host runs the world, players send
+  requests. bevy_replicon replicates machines, conveyors, avatars and the
+  team inventory; terrain is synced as deterministic edit operations on top
+  of the shared seed, replayed in full to late joiners. LAN discovery is a
+  UDP broadcast query answered by the host.
 
-Prototype plan: 1) dig a moon (this), 2) build machines on it with co-op,
+Prototype plan: 1) dig a moon, 2) build machines on it with co-op (now),
 3) strip a planet with a swarm and switch it to the molten phase.
