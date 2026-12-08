@@ -62,5 +62,8 @@ pub fn item_color(item: flow::Item) -> Color {
         flow::Item::Water => Color::srgb(0.25, 0.55, 0.95),
         flow::Item::Frame => Color::srgb(0.55, 0.58, 0.62),
         flow::Item::Actuator => Color::srgb(0.95, 0.6, 0.2),
+        flow::Item::Regolith => Color::srgb(0.7, 0.68, 0.64),
+        flow::Item::Silicon => Color::srgb(0.35, 0.38, 0.5),
+        flow::Item::SolarPanel => Color::srgb(0.15, 0.25, 0.6),
     }
 }

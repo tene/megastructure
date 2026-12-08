@@ -153,6 +153,7 @@ fn run_colonies(
     mut edited: MessageWriter<TerrainEdited>,
     mut colonies: Query<(&mut ColonyState, &mut ColonyView, &Node)>,
     mut machines: Query<&mut Placed>,
+    grid: Res<crate::power::Grid>,
 ) {
     let dt = time.delta_secs();
     for (mut s, mut view, node) in &mut colonies {
@@ -178,7 +179,7 @@ fn run_colonies(
                 }
             }
         }
-        s.colony.step(dt as f64);
+        s.colony.step(dt as f64 * grid.speed);
         s.timer -= dt;
         if s.timer > 0.0 {
             continue;
