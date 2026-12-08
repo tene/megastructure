@@ -68,15 +68,27 @@ impl Deposit {
     }
 
     /// Surface hint strength (0..1) in direction `dir` for a deposit whose
-    /// top is shallow enough to show.
+    /// top is shallow enough to show. Like a real gossan, the stain spreads
+    /// wider than the deposit, more so the deeper it is.
     fn hint_at(&self, dir: Vec3, surface_r: f32, show_depth: f32) -> f32 {
         if self.top_depth > show_depth {
             return 0.0;
         }
+        let spread = self.radius * 1.2 + 12.0 + 0.6 * self.top_depth;
         let lateral = dir.angle_between(self.centre.normalize()) * surface_r;
-        let shallow = 1.0 - self.top_depth / show_depth;
-        let n = gradient3(dir * surface_r / 6.0, self.noise_seed ^ 0x5555);
-        shallow * smoothstep(1.25, 0.5, lateral / self.radius + 0.3 * n)
+        if lateral > spread * 1.5 {
+            return 0.0;
+        }
+        let shallow = 1.0 - 0.7 * self.top_depth / show_depth;
+        let n = gradient3(dir * surface_r / 8.0, self.noise_seed ^ 0x5555);
+        shallow * smoothstep(1.2, 0.3, lateral / spread + 0.35 * n)
+    }
+
+    /// Sensor signal from this deposit at `pos`: grows with grade and size,
+    /// falls off with the cube of distance, like a magnetic anomaly.
+    fn signal_at(&self, pos: Vec3) -> f32 {
+        let d = pos.distance(self.centre).max(self.radius);
+        self.grade * (self.radius / d).powi(3)
     }
 }
 
@@ -131,9 +143,9 @@ const RECIPES: [Recipe; 4] = [
     // Large, low-grade iron bodies in the crust.
     Recipe {
         kind: OreKind::Iron,
-        per_km2: 1.0,
+        per_km2: 1.2,
         radius: (30.0, 70.0),
-        depth: (20.0, 160.0),
+        depth: (15.0, 100.0),
         grade: (0.3, 0.45),
         flatten: 1.3,
         lat: (0.0, 0.85),
@@ -141,9 +153,9 @@ const RECIPES: [Recipe; 4] = [
     // Small, rich iron pockets: worth chasing.
     Recipe {
         kind: OreKind::Iron,
-        per_km2: 3.5,
+        per_km2: 5.0,
         radius: (3.0, 9.0),
-        depth: (3.0, 70.0),
+        depth: (2.0, 40.0),
         grade: (0.7, 0.85),
         flatten: 1.0,
         lat: (0.0, 0.9),
@@ -202,14 +214,47 @@ pub fn surface_hints(deposits: &[Deposit], dir: Vec3, surface_r: f32) -> Surface
     let mut h = SurfaceHints::default();
     for d in deposits {
         match d.kind {
-            OreKind::Iron => h.rust += d.hint_at(dir, surface_r, 30.0),
-            OreKind::Ice => h.frost += d.hint_at(dir, surface_r, 18.0),
+            OreKind::Iron => h.rust += d.hint_at(dir, surface_r, 45.0),
+            OreKind::Ice => h.frost += d.hint_at(dir, surface_r, 25.0),
             OreKind::Ilmenite => {}
         }
     }
     h.rust = h.rust.min(1.0);
     h.frost = h.frost.min(1.0);
     h
+}
+
+/// The strongest sensor anomaly near a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anomaly {
+    pub kind: OreKind,
+    /// Planet-centred position of the deposit's core.
+    pub centre: Vec3,
+    pub distance: f32,
+    /// Relative signal strength; above ~0.02 is strong.
+    pub strength: f32,
+}
+
+/// Finds the deposit with the strongest signal at `pos`, within `range`
+/// metres. Signals below `threshold` are ignored.
+pub fn strongest_anomaly(
+    deposits: &[Deposit],
+    pos: Vec3,
+    range: f32,
+    threshold: f32,
+) -> Option<Anomaly> {
+    deposits
+        .iter()
+        .filter(|d| d.centre.distance_squared(pos) < range * range)
+        .map(|d| (d, d.signal_at(pos)))
+        .filter(|&(_, s)| s >= threshold)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(d, s)| Anomaly {
+            kind: d.kind,
+            centre: d.centre,
+            distance: pos.distance(d.centre),
+            strength: s,
+        })
 }
 
 #[cfg(test)]
@@ -221,14 +266,24 @@ mod tests {
         let a = generate(5, 1000.0, |_| 1000.0);
         let b = generate(5, 1000.0, |_| 1000.0);
         assert_eq!(a, b);
-        // About 6 per km^2 on a 12.6 km^2 moon.
-        assert!(a.len() > 50 && a.len() < 110, "{}", a.len());
+        // About 8 per km^2 on a 12.6 km^2 moon.
+        assert!(a.len() > 70 && a.len() < 140, "{}", a.len());
         assert!(a.iter().any(|d| d.kind == OreKind::Ice));
         assert!(
             a.iter()
                 .filter(|d| d.kind == OreKind::Ice)
                 .all(|d| (d.centre.y / d.centre.length()).abs() > 0.6)
         );
+    }
+
+    #[test]
+    fn anomalies_point_at_nearby_deposits() {
+        let deps = generate(9, 1000.0, |_| 1000.0);
+        let d = deps.iter().find(|d| d.radius > 20.0).unwrap();
+        let above = d.centre.normalize() * 1000.0;
+        let a = strongest_anomaly(&deps, above, 300.0, 1e-4).expect("signal above a deposit");
+        assert!(a.centre.distance(d.centre) < 1e-3 || a.strength >= d.signal_at(above));
+        assert!(strongest_anomaly(&deps, above, 300.0, 10.0).is_none());
     }
 
     #[test]

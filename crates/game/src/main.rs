@@ -5,6 +5,7 @@
 //! - `MEGA_VIEW`: `walk` (default), `rim` (a pre-dug pit, seen from above)
 //!   `orbit` (the whole moon) or `prospect` (scanner out, above rust-stained
 //!   ground over a shallow iron deposit).
+//! - `MEGA_TOOL`: `scan` to start with the scanner out.
 //! - `MEGA_SCREENSHOT`: save a screenshot to this path after the world has
 //!   loaded, then quit.
 
@@ -64,6 +65,11 @@ fn setup(
         Transform::default().looking_to(Vec3::new(-0.8, -0.35, -0.5), Vec3::Y),
     ));
 
+    if std::env::var("MEGA_TOOL").as_deref() == Ok("scan") {
+        commands.queue(|world: &mut World| {
+            world.resource_mut::<player::Tool>().mode = player::ToolMode::Scan
+        });
+    }
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
     match view.as_str() {
         "orbit" => {

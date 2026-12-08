@@ -21,7 +21,9 @@ const HAND_REACH: f32 = 12.0;
 const FLY_REACH: f32 = 600.0;
 const DIG_INTERVAL: f32 = 0.15;
 /// How deep the handheld scanner sees. Upgrades will raise this.
-pub const SCAN_RANGE: f32 = 40.0;
+pub const SCAN_RANGE: f32 = 60.0;
+/// How far the scanner's anomaly sensor reaches.
+pub const SENSOR_RANGE: f32 = 400.0;
 
 pub struct PlayerPlugin;
 
@@ -60,6 +62,8 @@ pub struct Tool {
     pub mode: ToolMode,
     /// Latest scanner reading, while scanning.
     pub scan: Option<ScanResult>,
+    /// Strongest ore anomaly nearby, while scanning.
+    pub anomaly: Option<planet::Anomaly>,
     pub radius: f32,
     cooldown: f32,
     /// Where the tool is pointing, if at the ground.
@@ -74,6 +78,7 @@ impl Default for Tool {
         Self {
             mode: ToolMode::Dig,
             scan: None,
+            anomaly: None,
             radius: 3.0,
             cooldown: 0.0,
             target: None,
@@ -307,6 +312,10 @@ fn use_tool(
         (ToolMode::Scan, Some(t)) => Some(planet.scan(t, p.look_dir(), SCAN_RANGE)),
         _ => None,
     };
+    tool.anomaly = match tool.mode {
+        ToolMode::Scan => planet.anomaly(p.eye(), SENSOR_RANGE),
+        _ => None,
+    };
     if tool.mode != ToolMode::Dig {
         return;
     }
@@ -354,7 +363,17 @@ fn gizmos_on_top(mut store: ResMut<GizmoConfigStore>) {
     store.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = -1.0;
 }
 
-fn draw_target(tool: Res<Tool>, mut gizmos: Gizmos) {
+fn draw_target(tool: Res<Tool>, players: Query<&Player>, mut gizmos: Gizmos) {
+    // A compass needle in front of you, pointing along the ground toward the
+    // strongest anomaly.
+    if let (Some(a), Ok(p)) = (tool.anomaly, players.single()) {
+        let up = p.up();
+        let to = a.centre - p.eye();
+        let flat = (to - up * to.dot(up)).normalize_or_zero();
+        let base = p.eye() + p.forward * 2.0 - up * 0.6;
+        let c = crate::palette::ore_color(a.kind);
+        gizmos.arrow(base, base + flat * 0.7, c);
+    }
     if let Some(scan) = &tool.scan {
         for kind in planet::OreKind::ALL {
             if let Some(hit) = scan.get(kind) {
@@ -366,6 +385,11 @@ fn draw_target(tool: Res<Tool>, mut gizmos: Gizmos) {
                 );
             }
         }
+        if tool.mode == ToolMode::Scan {
+            return;
+        }
+    }
+    if tool.mode != ToolMode::Dig {
         return;
     }
     if let Some(t) = tool.target {

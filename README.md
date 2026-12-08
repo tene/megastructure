@@ -20,7 +20,10 @@ low-grade iron bodies with richer cores, dozens of small high-grade iron
 pockets, big ilmenite (titanium) bodies deep in the basalt, and ice lenses in
 the cold polar ground. Shallow iron stains the ground above it rust-orange
 (like a real gossan) and shallow ice leaves frost. The handheld scanner
-reports the richest ore in a cone up to 40 m into the ground. The HUD tracks
+has an anomaly sensor that points toward the strongest deposit within 400 m
+(with its rough distance and depth), and reports the richest ore in a cone up
+to 60 m into the ground under the cursor. Prospecting is: follow the needle,
+look for stained ground, then scan and dig. The HUD tracks
 the moon's mass, and its gravity falls as you remove it.
 
 ![Rust-stained ground over a shallow iron pocket, with the scanner out](docs/images/prospect.png)
@@ -39,12 +42,13 @@ On Linux you need Bevy's usual system packages (for example `libudev-dev`,
 | Space | Jump (in fly mode: up; Ctrl: down) |
 | F | Toggle fly mode (longer tool reach) |
 | 1 | Dig tool: left mouse digs, right mouse dumps regolith you have dug |
-| 2 | Scanner: shows the richest ore under the cursor and marks where it is |
+| 2 | Scanner: a needle toward the nearest strong anomaly, plus the richest ore under the cursor |
 | Mouse wheel or `[` `]` | Dig tool size |
 
 Environment variables: `MEGA_SEED` picks the world, `MEGA_VIEW=rim` or
 `MEGA_VIEW=orbit` starts beside a pre-dug pit or in orbit, `MEGA_VIEW=prospect`
-starts with the scanner over a shallow iron pocket, and
+starts with the scanner over a shallow iron pocket, `MEGA_TOOL=scan` starts
+with the scanner out, and
 `MEGA_SCREENSHOT=path.png` saves a screenshot after loading and quits.
 
 ## Layout

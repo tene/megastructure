@@ -301,6 +301,11 @@ impl Planet {
         res
     }
 
+    /// The strongest ore anomaly a sensor at `pos` picks up within `range`.
+    pub fn anomaly(&self, pos: Vec3, range: f32) -> Option<crate::deposits::Anomaly> {
+        crate::deposits::strongest_anomaly(&self.spec.deposits, pos, range, 1e-4)
+    }
+
     /// Every grid sample within `angle` radians of `centre`, as
     /// `(face, i, j, dir)`.
     fn samples_in_cap(&self, centre: DVec3, angle: f64) -> Vec<(Face, u32, u32, DVec3)> {

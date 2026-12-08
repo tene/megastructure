@@ -1,7 +1,7 @@
 //! On-screen readouts: planet mass and gravity, where you are, what you are
 //! pointing at, and what you have dug up.
 
-use crate::player::{Inventory, Player, SCAN_RANGE, Tool, ToolMode, format_mass};
+use crate::player::{Inventory, Player, SCAN_RANGE, SENSOR_RANGE, Tool, ToolMode, format_mass};
 use crate::terrain::PlanetRes;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
@@ -123,7 +123,43 @@ fn update(
             );
         }
         ToolMode::Scan => {
-            let _ = writeln!(s, "[2] SCANNER  range {SCAN_RANGE:.0} m");
+            let _ = writeln!(
+                s,
+                "[2] SCANNER  depth {SCAN_RANGE:.0} m, sensor {SENSOR_RANGE:.0} m"
+            );
+            match tool.anomaly {
+                Some(a) => {
+                    let level = if a.strength > 0.05 {
+                        "STRONG"
+                    } else if a.strength > 0.005 {
+                        "medium"
+                    } else {
+                        "faint"
+                    };
+                    let up = p.up();
+                    let to = a.centre - p.eye();
+                    let flat = to - up * to.dot(up);
+                    let ahead = flat.normalize_or_zero().dot(p.forward);
+                    let side = flat.normalize_or_zero().dot(p.right());
+                    let bearing = if ahead > 0.7 {
+                        "ahead"
+                    } else if ahead < -0.7 {
+                        "behind"
+                    } else if side > 0.0 {
+                        "to the right"
+                    } else {
+                        "to the left"
+                    };
+                    let _ = writeln!(
+                        s,
+                        "  Anomaly: {} {level}, {bearing}, {:.0} m along the ground, {:.0} m down",
+                        a.kind.name(),
+                        flat.length(),
+                        (-to.dot(up)).max(0.0)
+                    );
+                }
+                None => s.push_str("  Anomaly: nothing nearby\n"),
+            }
             match &tool.scan {
                 Some(scan) => {
                     for kind in planet::OreKind::ALL {
@@ -143,7 +179,7 @@ fn update(
                         }
                     }
                 }
-                None => s.push_str("  point at the ground\n"),
+                None => s.push_str("  Point at the ground to scan beneath it\n"),
             }
         }
     }
