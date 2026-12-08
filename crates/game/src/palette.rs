@@ -1,0 +1,35 @@
+//! Stylised, colour-coded geology so layers and ores read at a glance.
+
+use bevy::prelude::*;
+use planet::{Material, SurfaceInfo};
+
+pub fn material_color(m: Material) -> Color {
+    match m {
+        Material::Regolith => Color::srgb(0.50, 0.48, 0.45),
+        Material::Anorthosite => Color::srgb(0.86, 0.83, 0.74),
+        Material::Basalt => Color::srgb(0.27, 0.29, 0.34),
+        Material::Mantle => Color::srgb(0.38, 0.52, 0.27),
+        Material::Core => Color::srgb(1.0, 0.42, 0.08),
+        Material::Rubble => Color::srgb(0.55, 0.47, 0.40),
+    }
+}
+
+pub const IRON: Color = Color::srgb(0.72, 0.26, 0.12);
+pub const ILMENITE: Color = Color::srgb(0.16, 0.24, 0.48);
+pub const ICE: Color = Color::srgb(0.70, 0.92, 1.0);
+
+/// Vertex colour (linear RGBA) for a surface sample.
+pub fn surface_color(s: &SurfaceInfo) -> [f32; 4] {
+    let base = material_color(s.material).to_linear();
+    // Tint by the strongest ore present.
+    let ores = [
+        (s.ores.iron, IRON),
+        (s.ores.ilmenite, ILMENITE),
+        (s.ores.ice, ICE),
+    ];
+    let (frac, ore_color) = ores.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    let t = (frac * 2.2).min(0.85);
+    let c = base.mix(&ore_color.to_linear(), t);
+    let shade = 1.0 + 0.22 * s.grain;
+    [c.red * shade, c.green * shade, c.blue * shade, 1.0]
+}

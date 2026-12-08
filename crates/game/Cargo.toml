@@ -1,0 +1,10 @@
+[package]
+name = "megastructure"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bevy.workspace = true
+planet = { path = "../planet" }

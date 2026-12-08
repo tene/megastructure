@@ -1,0 +1,10 @@
+[package]
+name = "planet"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Planet terrain and geology kernel: cube-sphere heightfield, layered geology, digging, mass and gravity. No Bevy."
+
+[dependencies]
+glam.workspace = true

@@ -1,0 +1,346 @@
+//! First-person walking on a round world, plus the dig tool.
+//!
+//! "Down" is always toward the planet centre. The player keeps a forward
+//! vector in the local tangent plane, so walking around the moon never flips
+//! the view. Gravity comes from the planet's remaining mass.
+
+use crate::terrain::{LodFocus, PlanetRes, TerrainEdited};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::prelude::*;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use planet::{Material, Resource, Yield};
+
+pub const EYE_HEIGHT: f32 = 1.7;
+const WALK_SPEED: f32 = 5.0;
+const SPRINT_SPEED: f32 = 14.0;
+const FLY_SPEED: f32 = 30.0;
+const FLY_FAST_SPEED: f32 = 200.0;
+const JUMP_SPEED: f32 = 3.5;
+const MOUSE_SENSITIVITY: f32 = 0.0025;
+const HAND_REACH: f32 = 12.0;
+const FLY_REACH: f32 = 600.0;
+const DIG_INTERVAL: f32 = 0.15;
+
+pub struct PlayerPlugin;
+
+impl Plugin for PlayerPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Inventory>()
+            .init_resource::<Tool>()
+            .add_systems(
+                Update,
+                (
+                    grab_cursor,
+                    look,
+                    adjust_tool,
+                    move_player,
+                    use_tool,
+                    draw_target,
+                )
+                    .chain(),
+            );
+    }
+}
+
+/// Everything the player has dug up, in kg.
+#[derive(Resource, Default)]
+pub struct Inventory(pub Yield);
+
+#[derive(Resource)]
+pub struct Tool {
+    pub radius: f32,
+    cooldown: f32,
+    /// Where the tool is pointing, if at the ground.
+    pub target: Option<Vec3>,
+    pub target_material: Option<Material>,
+    /// Running totals for the HUD.
+    pub last_action: String,
+}
+
+impl Default for Tool {
+    fn default() -> Self {
+        Self {
+            radius: 3.0,
+            cooldown: 0.0,
+            target: None,
+            target_material: None,
+            last_action: String::new(),
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct Player {
+    /// Feet position, planet-centred.
+    pub pos: Vec3,
+    pub vel: Vec3,
+    /// Unit vector in the local tangent plane.
+    pub forward: Vec3,
+    pub pitch: f32,
+    pub grounded: bool,
+    pub flying: bool,
+}
+
+impl Player {
+    pub fn up(&self) -> Vec3 {
+        self.pos.normalize()
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        self.pos + self.up() * EYE_HEIGHT
+    }
+
+    pub fn right(&self) -> Vec3 {
+        self.forward.cross(self.up()).normalize()
+    }
+
+    pub fn look_dir(&self) -> Vec3 {
+        Quat::from_axis_angle(self.right(), self.pitch) * self.forward
+    }
+}
+
+/// Spawns the player and camera standing on the surface in direction `dir`.
+pub fn spawn_player(
+    commands: &mut Commands,
+    planet: &PlanetRes,
+    dir: Vec3,
+    flying: bool,
+    height: f32,
+    pitch: f32,
+) {
+    let up = dir.normalize();
+    let ground = planet.height_at_dir(up.as_dvec3());
+    let forward = up.any_orthonormal_vector();
+    let player = Player {
+        pos: up * (ground + height),
+        vel: Vec3::ZERO,
+        forward,
+        pitch,
+        grounded: false,
+        flying,
+    };
+    let eye = player.eye();
+    let look = player.look_dir();
+    commands.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            near: 0.05,
+            far: 20_000.0,
+            fov: 75f32.to_radians(),
+            ..default()
+        }),
+        Transform::from_translation(eye).looking_to(look, up),
+        player,
+        LodFocus,
+    ));
+}
+
+fn grab_cursor(
+    mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut tool: ResMut<Tool>,
+) {
+    let Ok(mut cursor) = cursor.single_mut() else {
+        return;
+    };
+    if mouse.just_pressed(MouseButton::Left) && cursor.grab_mode == CursorGrabMode::None {
+        cursor.grab_mode = CursorGrabMode::Locked;
+        cursor.visible = false;
+        // The click that grabs the cursor should not also dig.
+        tool.cooldown = 0.4;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        cursor.grab_mode = CursorGrabMode::None;
+        cursor.visible = true;
+    }
+}
+
+fn cursor_grabbed(cursor: &Query<&mut CursorOptions, With<PrimaryWindow>>) -> bool {
+    cursor
+        .single()
+        .is_ok_and(|c| c.grab_mode != CursorGrabMode::None)
+}
+
+fn look(
+    motion: Res<AccumulatedMouseMotion>,
+    cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    mut players: Query<&mut Player>,
+) {
+    if !cursor_grabbed(&cursor) {
+        return;
+    }
+    let d = motion.delta;
+    for mut p in &mut players {
+        let up = p.up();
+        p.forward = Quat::from_axis_angle(up, -d.x * MOUSE_SENSITIVITY) * p.forward;
+        p.pitch = (p.pitch - d.y * MOUSE_SENSITIVITY).clamp(-1.5, 1.5);
+    }
+}
+
+fn adjust_tool(
+    scroll: Res<AccumulatedMouseScroll>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut tool: ResMut<Tool>,
+) {
+    // Note f32::signum(0.0) is 1.0, so compare explicitly.
+    let mut steps = (scroll.delta.y > 0.0) as i32 - (scroll.delta.y < 0.0) as i32;
+    if keys.just_pressed(KeyCode::BracketRight) || keys.just_pressed(KeyCode::Equal) {
+        steps += 1;
+    }
+    if keys.just_pressed(KeyCode::BracketLeft) || keys.just_pressed(KeyCode::Minus) {
+        steps -= 1;
+    }
+    if steps != 0 {
+        tool.radius = (tool.radius * 1.25f32.powi(steps)).clamp(0.5, 80.0);
+    }
+}
+
+fn move_player(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    planet: Res<PlanetRes>,
+    mut players: Query<(&mut Player, &mut Transform)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    for (mut p, mut tf) in &mut players {
+        if keys.just_pressed(KeyCode::KeyF) {
+            p.flying = !p.flying;
+            p.vel = Vec3::ZERO;
+        }
+        // Keep the forward vector tangent as we move around the sphere.
+        let up = p.up();
+        p.forward = (p.forward - up * p.forward.dot(up)).normalize_or(up.any_orthonormal_vector());
+        let right = p.right();
+
+        let axis = |pos: KeyCode, neg: KeyCode| {
+            keys.pressed(pos) as i32 as f32 - keys.pressed(neg) as i32 as f32
+        };
+        let fwd = axis(KeyCode::KeyW, KeyCode::KeyS);
+        let side = axis(KeyCode::KeyD, KeyCode::KeyA);
+        let fast = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+
+        if p.flying {
+            let vert = axis(KeyCode::Space, KeyCode::ControlLeft);
+            let wish = p.look_dir() * fwd + right * side + up * vert;
+            let speed = if fast { FLY_FAST_SPEED } else { FLY_SPEED };
+            p.vel = wish.normalize_or_zero() * speed;
+        } else {
+            let wish = (p.forward * fwd + right * side).normalize_or_zero();
+            let speed = if fast { SPRINT_SPEED } else { WALK_SPEED };
+            let radial = p.vel.dot(up);
+            if p.grounded {
+                p.vel = wish * speed + up * radial.max(0.0);
+                if keys.just_pressed(KeyCode::Space) {
+                    p.vel += up * JUMP_SPEED;
+                }
+            } else {
+                // A little air control.
+                let tangential = p.vel - up * radial;
+                p.vel = tangential.lerp(wish * speed, (dt * 2.0).min(1.0)) + up * radial;
+            }
+            let g = planet.gravity_at(p.pos.length() as f64) as f32;
+            p.vel -= up * g * dt;
+        }
+
+        let vel = p.vel;
+        p.pos += vel * dt;
+
+        // Stand on the ground.
+        let up = p.up();
+        let ground = planet.height_at_dir(up.as_dvec3());
+        let r = p.pos.length();
+        if r <= ground {
+            p.pos = up * ground;
+            let radial = p.vel.dot(up);
+            if radial < 0.0 {
+                p.vel -= up * radial;
+            }
+            p.grounded = !p.flying;
+        } else {
+            p.grounded = !p.flying && r - ground < 0.05;
+        }
+
+        *tf = Transform::from_translation(p.eye()).looking_to(p.look_dir(), up);
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
+fn use_tool(
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    mut planet: ResMut<PlanetRes>,
+    players: Query<&Player>,
+    mut tool: ResMut<Tool>,
+    mut inventory: ResMut<Inventory>,
+    mut edited: MessageWriter<TerrainEdited>,
+) {
+    let Ok(p) = players.single() else { return };
+    let reach = if p.flying { FLY_REACH } else { HAND_REACH };
+    tool.target = planet.raycast(p.eye(), p.look_dir(), reach);
+    tool.target_material = tool
+        .target
+        .and_then(|t| planet.material_at_point(t - t.normalize() * 0.05));
+    tool.cooldown -= time.delta_secs();
+
+    if !cursor_grabbed(&cursor) {
+        return;
+    }
+    let digging = mouse.pressed(MouseButton::Left);
+    let dumping = mouse.pressed(MouseButton::Right);
+    if !(digging || dumping) || tool.cooldown > 0.0 {
+        return;
+    }
+    let Some(target) = tool.target else { return };
+    tool.cooldown = DIG_INTERVAL;
+    let radius = tool.radius;
+    let step = (radius * 0.35).max(0.5);
+
+    let result = if digging {
+        let r = planet.dig(target, radius, step);
+        inventory.0.add_all(&r.mined);
+        tool.last_action = format!("Dug {}", format_mass(r.mined.total()));
+        r
+    } else {
+        let have = inventory.0.get(Resource::Regolith);
+        if have <= 0.0 {
+            tool.last_action = "No regolith to dump: dig some first".into();
+            return;
+        }
+        let r = planet.dump(target, radius, step);
+        let used = r.placed_kg.min(have);
+        inventory.0.add(Resource::Regolith, -used);
+        tool.last_action = format!("Dumped {}", format_mass(r.placed_kg));
+        r
+    };
+    if result.samples_changed > 0 {
+        edited.write(TerrainEdited {
+            dir: result.affected_dir,
+            angle: result.affected_angle,
+        });
+    }
+}
+
+fn draw_target(tool: Res<Tool>, mut gizmos: Gizmos) {
+    if let Some(t) = tool.target {
+        let up = t.normalize();
+        let iso = Isometry3d::new(t + up * 0.05, Quat::from_rotation_arc(Vec3::Z, up));
+        gizmos
+            .circle(iso, tool.radius, Color::srgb(1.0, 0.85, 0.2))
+            .resolution(48);
+    }
+}
+
+pub fn format_mass(kg: f64) -> String {
+    let a = kg.abs();
+    if a >= 1e9 {
+        format!("{:.2} Mt", kg / 1e9)
+    } else if a >= 1e6 {
+        format!("{:.2} kt", kg / 1e6)
+    } else if a >= 1e3 {
+        format!("{:.1} t", kg / 1e3)
+    } else {
+        format!("{kg:.0} kg")
+    }
+}

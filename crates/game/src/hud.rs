@@ -1,0 +1,117 @@
+//! On-screen readouts: planet mass and gravity, where you are, what you are
+//! pointing at, and what you have dug up.
+
+use crate::player::{Inventory, Player, Tool, format_mass};
+use crate::terrain::PlanetRes;
+use bevy::prelude::*;
+use planet::Resource;
+use std::fmt::Write;
+
+pub struct HudPlugin;
+
+impl Plugin for HudPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, setup).add_systems(Update, update);
+    }
+}
+
+#[derive(Component)]
+struct HudText;
+
+fn setup(mut commands: Commands) {
+    commands.spawn((
+        Text::new(""),
+        TextColor(Color::srgb(0.92, 0.94, 0.98)),
+        TextShadow::default(),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(12),
+            left: px(12),
+            ..default()
+        },
+        HudText,
+    ));
+    commands.spawn((
+        Text::new("+"),
+        TextColor(Color::srgba(1.0, 1.0, 1.0, 0.7)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(50),
+            top: percent(50),
+            ..default()
+        },
+    ));
+}
+
+fn update(
+    planet: Res<PlanetRes>,
+    players: Query<&Player>,
+    tool: Res<Tool>,
+    inventory: Res<Inventory>,
+    mut text: Query<&mut Text, With<HudText>>,
+) {
+    let (Ok(p), Ok(mut text)) = (players.single(), text.single_mut()) else {
+        return;
+    };
+    let r = p.pos.length();
+    let dir = p.up().as_dvec3();
+    let original = planet.spec.base_height(dir);
+    let ground = planet.height_at_dir(dir);
+
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "STARTER MOON   seed {}   radius {:.0} m",
+        planet.spec.seed, planet.spec.radius
+    );
+    let _ = writeln!(
+        s,
+        "Mass {:.4e} kg   removed {:.5}%   gravity {:.3} m/s2   escape {:.1} m/s",
+        planet.mass(),
+        planet.fraction_removed() * 100.0,
+        planet.gravity_at(r as f64),
+        planet.escape_velocity(r as f64),
+    );
+    let _ = writeln!(
+        s,
+        "{}   ground {:+.1} m vs original surface   altitude {:.1} m",
+        if p.flying { "FLYING" } else { "Walking" },
+        ground - original,
+        r - ground,
+    );
+    match (tool.target, tool.target_material) {
+        (Some(t), Some(m)) => {
+            let ores = planet.spec.ores_at(t - t.normalize() * 0.05, m);
+            let _ = write!(
+                s,
+                "Target: {}  {:.1} m away",
+                m.name(),
+                (t - p.eye()).length()
+            );
+            for (name, f) in [
+                ("iron", ores.iron),
+                ("ilmenite", ores.ilmenite),
+                ("ice", ores.ice),
+            ] {
+                if f > 0.01 {
+                    let _ = write!(s, "  {name} {:.0}%", f * 100.0);
+                }
+            }
+            s.push('\n');
+        }
+        _ => s.push_str("Target: none in reach\n"),
+    }
+    let _ = writeln!(s, "Tool radius {:.1} m   {}", tool.radius, tool.last_action);
+    s.push_str("\nINVENTORY\n");
+    for res in Resource::ALL {
+        let kg = inventory.0.get(res);
+        if kg > 0.5 {
+            let _ = writeln!(s, "  {:<14} {}", res.name(), format_mass(kg));
+        }
+    }
+    s.push_str(
+        "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
+         LMB dig, RMB dump, wheel or [ ] tool size, F fly (Space/Ctrl up/down)",
+    );
+    text.0 = s;
+}
