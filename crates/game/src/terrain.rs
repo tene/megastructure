@@ -69,6 +69,13 @@ pub enum TerrainOp {
         radius: f32,
         height: f32,
     },
+    /// Creates or deepens a swarm's pit.
+    Excavate {
+        id: u32,
+        centre: [f32; 3],
+        radius: f32,
+        floor: f32,
+    },
 }
 
 impl TerrainOp {
@@ -89,6 +96,12 @@ impl TerrainOp {
                 radius,
                 height,
             } => planet.dump(centre.into(), radius, height),
+            TerrainOp::Excavate {
+                id,
+                centre,
+                radius,
+                floor,
+            } => planet.excavate(id, Vec3::from(centre).as_dvec3(), radius, floor),
         }
     }
 }

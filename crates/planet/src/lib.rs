@@ -20,4 +20,4 @@ pub use cube::Face;
 pub use deposits::{Anomaly, Deposit, OreKind, SurfaceHints};
 pub use geology::{Material, Ores, PlanetSpec, Resource};
 pub use mesh::{SurfaceInfo, TileId, TileMesh, build_tile_mesh, select_tiles};
-pub use terrain::{EditResult, Planet, ScanHit, ScanResult, Yield};
+pub use terrain::{EditResult, Excavation, Planet, ScanHit, ScanResult, Yield};

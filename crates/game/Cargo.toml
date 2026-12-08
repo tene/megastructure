@@ -9,6 +9,7 @@ repository.workspace = true
 bevy.workspace = true
 planet = { path = "../planet" }
 flow = { path = "../flow" }
+swarm = { path = "../swarm" }
 bevy_replicon = "0.45"
 bevy_replicon_renet = "0.21.1"
 serde = { version = "1.0.229", features = ["derive"] }

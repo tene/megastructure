@@ -227,6 +227,7 @@ impl Plugin for NetPlugin {
             .replicate::<ConveyorFlow>()
             .replicate::<Avatar>()
             .replicate::<TeamStats>()
+            .replicate::<crate::swarm::ColonyView>()
             .add_client_message::<Pose>(Channel::Unreliable)
             .add_client_event::<DigRequest>(Channel::Ordered)
             .add_client_event::<BuildRequest>(Channel::Ordered)

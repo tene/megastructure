@@ -240,7 +240,7 @@ fn surface_info(planet: &Planet, face: Face, i: i32, j: i32, p: Vec3) -> Surface
     let base = planet.spec.base_height(dir);
     let r = p.length();
     let (cut, fill) = if (0..=n).contains(&i) && (0..=n).contains(&j) {
-        let e = planet.sample_edit(face, i as u32, j as u32);
+        let e = planet.edit_at(face, i as u32, j as u32);
         (e.cut, e.fill)
     } else {
         (0.0, 0.0)
