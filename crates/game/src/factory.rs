@@ -2,13 +2,16 @@
 //! and conveyors between them. The material flow itself is the `flow` crate;
 //! this module places machines, drives the drills, and draws everything.
 
+use crate::net::{self, BuildRequest, GameState, LinkRequest, RemoveRequest, is_authority};
 use crate::palette;
 use crate::player::{Player, Tool, ToolMode};
-use crate::terrain::{PlanetRes, TerrainEdited};
+use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy_replicon::prelude::*;
 use flow::{EdgeId, Factory, Item, NodeId};
 use planet::Resource;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
 /// Simulation rate for the factory and drills.
@@ -32,16 +35,32 @@ pub struct FactoryPlugin;
 
 impl Plugin for FactoryPlugin {
     fn build(&self, app: &mut App) {
+        let playing = in_state(GameState::Playing);
         app.insert_resource(FactoryRes(Factory::new()))
             .insert_resource(Time::<Fixed>::from_hz(FACTORY_HZ))
             .init_resource::<FactoryStats>()
             .init_resource::<HoverInfo>()
             .init_gizmo_group::<FlowGizmos>()
+            .add_observer(on_build)
+            .add_observer(on_link)
+            .add_observer(on_remove)
             .add_systems(Startup, setup_assets)
-            .add_systems(FixedUpdate, (run_drills, tick_factory).chain())
+            .add_systems(
+                FixedUpdate,
+                (run_drills, tick_factory, publish_status)
+                    .chain()
+                    .run_if(is_authority)
+                    .run_if(playing.clone()),
+            )
             .add_systems(
                 Update,
-                (hover, build_input, draw_previews, draw_conveyor_flow).chain(),
+                (
+                    dress_machines,
+                    dress_conveyors,
+                    (hover, build_input, draw_previews).run_if(playing),
+                    draw_conveyor_flow,
+                )
+                    .chain(),
             );
     }
 }
@@ -51,10 +70,11 @@ impl Plugin for FactoryPlugin {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct FlowGizmos;
 
+/// The material flow simulation. Only the host runs it.
 #[derive(Resource, Deref, DerefMut)]
 pub struct FactoryRes(pub Factory);
 
-/// Running totals for the HUD.
+/// Host-side running totals.
 #[derive(Resource, Default)]
 pub struct FactoryStats {
     /// Waste rock the drills have dug, kg.
@@ -65,7 +85,7 @@ pub struct FactoryStats {
 #[derive(Resource, Default)]
 pub struct HoverInfo(pub String);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MachineKind {
     Drill,
     Smelter,
@@ -82,12 +102,34 @@ impl MachineKind {
     }
 }
 
-#[derive(Component)]
+/// A machine. Replicated; everything else a peer needs to draw it comes
+/// from [`Placed`].
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Machine {
     pub kind: MachineKind,
-    pub node: NodeId,
 }
 
+/// Where a machine stands: a point on the ground. Replicated.
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Placed {
+    pub pos: [f32; 3],
+}
+
+impl Placed {
+    pub fn pos(&self) -> Vec3 {
+        Vec3::from(self.pos)
+    }
+}
+
+/// The machine's readout for the HUD, written by the host. Replicated.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MachineStatus(pub String);
+
+/// Host only: the machine's node in the flow simulation.
+#[derive(Component, Clone, Copy)]
+pub struct Node(pub NodeId);
+
+/// Host only.
 #[derive(Component)]
 pub struct Drill {
     /// Surface direction the drill digs down along.
@@ -100,12 +142,31 @@ pub struct Drill {
     status: &'static str,
 }
 
-#[derive(Component)]
+/// A conveyor between two machines. Replicated.
+#[derive(Component, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Conveyor {
-    pub edge: EdgeId,
+    #[entities]
     pub from: Entity,
+    #[entities]
     pub to: Entity,
 }
+
+/// What a conveyor is carrying, written by the host. Replicated.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConveyorFlow {
+    /// kg/s.
+    pub rate: f32,
+    /// Index into [`Item::ALL`] of what went by last.
+    pub item: Option<u8>,
+}
+
+/// Host only: the conveyor's edge in the flow simulation.
+#[derive(Component, Clone, Copy)]
+pub struct ConveyorEdge(pub EdgeId);
+
+/// Marks a machine whose meshes have been spawned.
+#[derive(Component)]
+struct Dressed;
 
 #[derive(Resource)]
 pub struct MachineAssets {
@@ -147,22 +208,24 @@ fn ore_item(r: Resource) -> Option<Item> {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn run_drills(
     time: Res<Time>,
     mut planet: ResMut<PlanetRes>,
+    mut log: ResMut<TerrainLog>,
     mut factory: ResMut<FactoryRes>,
     mut stats: ResMut<FactoryStats>,
-    mut drills: Query<(&Machine, &mut Drill)>,
+    mut drills: Query<(&Node, &mut Drill)>,
     mut edited: MessageWriter<TerrainEdited>,
 ) {
     let dt = time.delta_secs();
-    for (m, mut d) in &mut drills {
+    for (node, mut d) in &mut drills {
         d.timer -= dt;
         if d.timer > 0.0 {
             continue;
         }
         d.timer = DRILL_INTERVAL;
-        if factory.source_space(m.node) < DRILL_HOPPER * 0.25 {
+        if factory.source_space(node.0) < DRILL_HOPPER * 0.25 {
             d.status = "Hopper full";
             continue;
         }
@@ -171,22 +234,23 @@ fn run_drills(
             d.status = "At maximum depth";
             continue;
         }
-        let r = planet.dig_shaft(d.dir * ground, DRILL_RADIUS, DRILL_STEP);
+        let op = TerrainOp::Shaft {
+            centre: (d.dir * ground).into(),
+            radius: DRILL_RADIUS,
+            depth: DRILL_STEP,
+        };
+        let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
         if r.samples_changed == 0 {
             d.status = "Can't dig deeper";
             continue;
         }
-        edited.write(TerrainEdited {
-            dir: r.affected_dir,
-            angle: r.affected_angle,
-        });
         let total = r.mined.total().max(1e-9);
         let mut best: Option<(Item, f64)> = None;
         for res in Resource::ALL {
             let kg = r.mined.get(res);
             match ore_item(res) {
                 Some(item) => {
-                    factory.inject(m.node, item, kg);
+                    factory.inject(node.0, item, kg);
                     if kg > 0.0 && best.is_none_or(|(_, g)| kg / total > g) {
                         best = Some((item, kg / total));
                     }
@@ -207,150 +271,187 @@ fn tick_factory(time: Res<Time>, mut factory: ResMut<FactoryRes>) {
     factory.tick(time.delta_secs_f64());
 }
 
-fn surface_frame(planet: &PlanetRes, point: Vec3) -> Transform {
-    let up = point.normalize();
-    let ground = planet.height_at_dir(up.as_dvec3());
-    Transform::from_translation(up * ground).with_rotation(Quat::from_rotation_arc(Vec3::Y, up))
+fn surface_frame(pos: Vec3) -> Transform {
+    Transform::from_translation(pos)
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y, pos.normalize()))
 }
 
+/// Host: adds a machine to the world and the factory.
 pub fn spawn_machine(
     commands: &mut Commands,
-    assets: &MachineAssets,
     factory: &mut Factory,
     planet: &PlanetRes,
     kind: MachineKind,
     point: Vec3,
 ) -> (Entity, NodeId) {
-    let frame = surface_frame(planet, point);
-    let part = |mesh: &Handle<Mesh>, mat: usize, pos: Vec3, scale: Vec3| {
-        (
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(assets.mats[mat].clone()),
-            Transform::from_translation(pos).with_scale(scale),
-        )
-    };
+    let up = point.normalize();
+    let pos = up * planet.height_at_dir(up.as_dvec3());
     let node = match kind {
         MachineKind::Drill => factory.source(DRILL_HOPPER),
         MachineKind::Smelter => factory.smelter(),
         MachineKind::Storage => factory.storage(STORAGE_CAPACITY),
     };
-    let mut e = commands.spawn((frame, Visibility::default(), Machine { kind, node }));
-    match kind {
-        MachineKind::Drill => {
-            let up = frame.translation.normalize();
-            e.insert(Drill {
-                dir: up,
-                built_at: frame.translation.length(),
-                timer: 0.0,
-                last_grade: None,
-                status: "Starting",
-            });
-            e.with_children(|c| {
-                // Four legs straddling the hole, a deck, and a derrick.
-                for (x, z) in [(-2.2, -2.2), (2.2, -2.2), (-2.2, 2.2), (2.2, 2.2)] {
-                    c.spawn(part(
-                        &assets.cube,
-                        3,
-                        Vec3::new(x, 1.0, z),
-                        Vec3::new(0.3, 2.6, 0.3),
-                    ));
-                }
-                c.spawn(part(
-                    &assets.cube,
-                    0,
-                    Vec3::new(0.0, 2.4, 0.0),
-                    Vec3::new(5.0, 0.4, 5.0),
-                ));
-                c.spawn(part(
-                    &assets.cube,
-                    0,
-                    Vec3::new(0.0, 5.0, 0.0),
-                    Vec3::new(0.8, 5.0, 0.8),
-                ));
-                c.spawn(part(
-                    &assets.cube,
-                    3,
-                    Vec3::new(1.6, 3.2, 1.6),
-                    Vec3::new(1.4, 1.2, 1.4),
-                ));
-            });
-        }
-        MachineKind::Smelter => {
-            e.with_children(|c| {
-                c.spawn(part(
-                    &assets.cube,
-                    1,
-                    Vec3::new(0.0, 1.3, 0.0),
-                    Vec3::new(4.0, 2.6, 3.2),
-                ));
-                c.spawn(part(
-                    &assets.cylinder,
-                    3,
-                    Vec3::new(1.2, 3.6, 0.8),
-                    Vec3::new(0.8, 3.0, 0.8),
-                ));
-                c.spawn(part(
-                    &assets.cube,
-                    3,
-                    Vec3::new(-1.0, 2.9, 0.0),
-                    Vec3::new(1.2, 0.6, 2.0),
-                ));
-            });
-        }
-        MachineKind::Storage => {
-            e.with_children(|c| {
-                c.spawn(part(
-                    &assets.cylinder,
-                    2,
-                    Vec3::new(0.0, 2.2, 0.0),
-                    Vec3::new(3.6, 4.4, 3.6),
-                ));
-                c.spawn(part(
-                    &assets.cylinder,
-                    3,
-                    Vec3::new(0.0, 4.6, 0.0),
-                    Vec3::new(3.0, 0.4, 3.0),
-                ));
-            });
-        }
+    let mut e = commands.spawn((
+        Machine { kind },
+        Placed { pos: pos.into() },
+        MachineStatus::default(),
+        Node(node),
+        Replicated,
+    ));
+    if kind == MachineKind::Drill {
+        e.insert(Drill {
+            dir: up,
+            built_at: pos.length(),
+            timer: 0.0,
+            last_grade: None,
+            status: "Starting",
+        });
     }
     (e.id(), node)
 }
 
-pub fn port(t: &Transform) -> Vec3 {
-    t.translation + t.translation.normalize() * PORT_HEIGHT
+/// Host: adds a conveyor to the world. The edge must already be in the
+/// factory.
+pub fn spawn_conveyor(commands: &mut Commands, edge: EdgeId, from: Entity, to: Entity) {
+    commands.spawn((
+        Conveyor { from, to },
+        ConveyorFlow::default(),
+        ConveyorEdge(edge),
+        Replicated,
+    ));
 }
 
-pub fn spawn_conveyor(
-    commands: &mut Commands,
-    assets: &MachineAssets,
-    edge: EdgeId,
-    (from, a): (Entity, Vec3),
-    (to, b): (Entity, Vec3),
+/// Everyone: gives new machines their meshes.
+fn dress_machines(
+    mut commands: Commands,
+    assets: Res<MachineAssets>,
+    machines: Query<(Entity, &Machine, &Placed), Without<Dressed>>,
 ) {
-    let mid = (a + b) * 0.5;
-    let len = a.distance(b);
-    let tf = Transform::from_translation(mid)
-        .looking_to((b - a).normalize(), mid.normalize())
-        .with_scale(Vec3::new(0.9, 0.25, len));
-    commands.spawn((
-        Mesh3d(assets.cube.clone()),
-        MeshMaterial3d(assets.mats[4].clone()),
-        tf,
-        Conveyor { edge, from, to },
-    ));
+    for (e, m, placed) in &machines {
+        let part = |mesh: &Handle<Mesh>, mat: usize, pos: Vec3, scale: Vec3| {
+            (
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(assets.mats[mat].clone()),
+                Transform::from_translation(pos).with_scale(scale),
+            )
+        };
+        let mut e = commands.entity(e);
+        e.insert((surface_frame(placed.pos()), Visibility::default(), Dressed));
+        match m.kind {
+            MachineKind::Drill => {
+                e.with_children(|c| {
+                    // Four legs straddling the hole, a deck, and a derrick.
+                    for (x, z) in [(-2.2, -2.2), (2.2, -2.2), (-2.2, 2.2), (2.2, 2.2)] {
+                        c.spawn(part(
+                            &assets.cube,
+                            3,
+                            Vec3::new(x, 1.0, z),
+                            Vec3::new(0.3, 2.6, 0.3),
+                        ));
+                    }
+                    c.spawn(part(
+                        &assets.cube,
+                        0,
+                        Vec3::new(0.0, 2.4, 0.0),
+                        Vec3::new(5.0, 0.4, 5.0),
+                    ));
+                    c.spawn(part(
+                        &assets.cube,
+                        0,
+                        Vec3::new(0.0, 5.0, 0.0),
+                        Vec3::new(0.8, 5.0, 0.8),
+                    ));
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(1.6, 3.2, 1.6),
+                        Vec3::new(1.4, 1.2, 1.4),
+                    ));
+                });
+            }
+            MachineKind::Smelter => {
+                e.with_children(|c| {
+                    c.spawn(part(
+                        &assets.cube,
+                        1,
+                        Vec3::new(0.0, 1.3, 0.0),
+                        Vec3::new(4.0, 2.6, 3.2),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        3,
+                        Vec3::new(1.2, 3.6, 0.8),
+                        Vec3::new(0.8, 3.0, 0.8),
+                    ));
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(-1.0, 2.9, 0.0),
+                        Vec3::new(1.2, 0.6, 2.0),
+                    ));
+                });
+            }
+            MachineKind::Storage => {
+                e.with_children(|c| {
+                    c.spawn(part(
+                        &assets.cylinder,
+                        2,
+                        Vec3::new(0.0, 2.2, 0.0),
+                        Vec3::new(3.6, 4.4, 3.6),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        3,
+                        Vec3::new(0.0, 4.6, 0.0),
+                        Vec3::new(3.0, 0.4, 3.0),
+                    ));
+                });
+            }
+        }
+    }
+}
+
+/// Where conveyors attach to a machine standing at `pos`.
+pub fn port(pos: Vec3) -> Vec3 {
+    pos + pos.normalize() * PORT_HEIGHT
+}
+
+/// Everyone: gives new conveyors a belt, once both ends have arrived.
+fn dress_conveyors(
+    mut commands: Commands,
+    assets: Res<MachineAssets>,
+    conveyors: Query<(Entity, &Conveyor), Without<Mesh3d>>,
+    machines: Query<&Placed>,
+) {
+    for (e, c) in &conveyors {
+        let (Ok(pa), Ok(pb)) = (machines.get(c.from), machines.get(c.to)) else {
+            continue;
+        };
+        let (a, b) = (port(pa.pos()), port(pb.pos()));
+        let mid = (a + b) * 0.5;
+        let len = a.distance(b);
+        let tf = Transform::from_translation(mid)
+            .looking_to((b - a).normalize(), mid.normalize())
+            .with_scale(Vec3::new(0.9, 0.25, len));
+        commands.entity(e).insert((
+            Mesh3d(assets.cube.clone()),
+            MeshMaterial3d(assets.mats[4].clone()),
+            tf,
+        ));
+    }
 }
 
 /// Finds the machine the player is pointing at.
 fn pick_machine(
-    machines: &Query<(Entity, &Transform, &Machine)>,
+    machines: &Query<(Entity, &Placed, &Machine)>,
     eye: Vec3,
     dir: Vec3,
     reach: f32,
 ) -> Option<Entity> {
     let mut best: Option<(Entity, f32)> = None;
-    for (e, t, _) in machines.iter() {
-        let c = t.translation + t.translation.normalize() * 2.0;
+    for (e, placed, _) in machines.iter() {
+        let p = placed.pos();
+        let c = p + p.normalize() * 2.0;
         let along = (c - eye).dot(dir);
         if along < 0.0 || along > reach {
             continue;
@@ -406,36 +507,58 @@ fn fmt_kg(kg: f64) -> String {
     crate::player::format_mass(kg)
 }
 
-fn hover(
-    players: Query<&Player>,
-    mut tool: ResMut<Tool>,
-    machines: Query<(Entity, &Transform, &Machine)>,
-    drills: Query<&Drill>,
+/// Host: writes each machine's readout and each conveyor's load for
+/// everyone's HUD, a few times a second.
+fn publish_status(
+    mut tick: Local<u32>,
     planet: Res<PlanetRes>,
     factory: Res<FactoryRes>,
-    mut info: ResMut<HoverInfo>,
+    mut machines: Query<(&Machine, &Node, Option<&Drill>, &mut MachineStatus)>,
+    mut conveyors: Query<(&ConveyorEdge, &mut ConveyorFlow)>,
 ) {
-    let Ok(p) = players.single() else { return };
-    let reach = if p.flying { 600.0 } else { 20.0 };
-    tool.hover_machine = pick_machine(&machines, p.eye(), p.look_dir(), reach);
-    info.0.clear();
-    if tool.mode == ToolMode::Build(MachineKind::Drill)
-        && let Some(target) = tool.target
-    {
-        drill_forecast(&planet, target, &mut info.0);
+    *tick += 1;
+    for (edge, mut flow) in &mut conveyors {
+        let Some(e) = factory.edge(edge.0) else {
+            continue;
+        };
+        let new = ConveyorFlow {
+            rate: e.rate as f32,
+            item: e
+                .last_item
+                .and_then(|i| Item::ALL.iter().position(|&x| x == i))
+                .map(|i| i as u8),
+        };
+        // Only send real changes.
+        if (new.rate - flow.rate).abs() > 0.01 * CONVEYOR_CAPACITY as f32 || new.item != flow.item {
+            *flow = new;
+        }
     }
-    let Some(e) = tool.hover_machine else { return };
-    let Ok((_, _, m)) = machines.get(e) else {
+    if !(*tick).is_multiple_of(5) {
+        return;
+    }
+    for (m, node, drill, mut status) in &mut machines {
+        let mut s = String::new();
+        machine_status(&mut s, m.kind, node.0, drill, &planet, &factory);
+        if status.0 != s {
+            status.0 = s;
+        }
+    }
+}
+
+fn machine_status(
+    s: &mut String,
+    kind: MachineKind,
+    id: NodeId,
+    drill: Option<&Drill>,
+    planet: &PlanetRes,
+    factory: &Factory,
+) {
+    let Some(node) = factory.node(id) else {
         return;
     };
-    let Some(node) = factory.node(m.node) else {
-        return;
-    };
-    let s = &mut info.0;
-    let _ = writeln!(s, "{}  (X to remove)", m.kind.name());
-    match m.kind {
+    match kind {
         MachineKind::Drill => {
-            if let Ok(d) = drills.get(e) {
+            if let Some(d) = drill {
                 let depth = d.built_at - planet.height_at_dir(d.dir.as_dvec3());
                 let _ = write!(
                     s,
@@ -487,27 +610,50 @@ fn hover(
         }
     }
     for (_, edge) in factory.edges() {
-        if edge.from == m.node {
+        if edge.from == id {
             let _ = writeln!(s, "  out: {}/s", fmt_kg(edge.rate));
         }
-        if edge.to == m.node {
+        if edge.to == id {
             let _ = writeln!(s, "  in:  {}/s", fmt_kg(edge.rate));
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
+fn hover(
+    players: Query<&Player>,
+    mut tool: ResMut<Tool>,
+    machines: Query<(Entity, &Placed, &Machine)>,
+    statuses: Query<&MachineStatus>,
+    planet: Res<PlanetRes>,
+    mut info: ResMut<HoverInfo>,
+) {
+    let Ok(p) = players.single() else { return };
+    let reach = if p.flying { 600.0 } else { 20.0 };
+    tool.hover_machine = pick_machine(&machines, p.eye(), p.look_dir(), reach);
+    info.0.clear();
+    if tool.mode == ToolMode::Build(MachineKind::Drill)
+        && let Some(target) = tool.target
+    {
+        drill_forecast(&planet, target, &mut info.0);
+    }
+    let Some(e) = tool.hover_machine else { return };
+    let Ok((_, _, m)) = machines.get(e) else {
+        return;
+    };
+    let _ = writeln!(info.0, "{}  (X to remove)", m.kind.name());
+    if let Ok(status) = statuses.get(e) {
+        info.0.push_str(&status.0);
+    }
+}
+
+/// Turns clicks into requests to the host (which may be this game).
 fn build_input(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     cursor: Query<&CursorOptions, With<PrimaryWindow>>,
-    assets: Res<MachineAssets>,
-    mut factory: ResMut<FactoryRes>,
-    planet: Res<PlanetRes>,
     mut tool: ResMut<Tool>,
-    machines: Query<(Entity, &Transform, &Machine)>,
-    conveyors: Query<(Entity, &Conveyor)>,
+    machines: Query<(Entity, &Placed, &Machine)>,
 ) {
     if cursor
         .single()
@@ -515,19 +661,10 @@ fn build_input(
     {
         return;
     }
-    // Remove the machine under the cursor, and its conveyors.
     if keys.just_pressed(KeyCode::KeyX)
         && let Some(e) = tool.hover_machine
-        && let Ok((_, _, m)) = machines.get(e)
     {
-        factory.remove_node(m.node);
-        for (ce, c) in &conveyors {
-            if c.from == e || c.to == e {
-                commands.entity(ce).despawn();
-            }
-        }
-        commands.entity(e).despawn();
-        tool.last_action = format!("Removed {}", m.kind.name());
+        commands.client_trigger(RemoveRequest { machine: e });
         if tool.link_from == Some(e) {
             tool.link_from = None;
         }
@@ -539,15 +676,10 @@ fn build_input(
     match tool.mode {
         ToolMode::Build(kind) => {
             let Some(target) = tool.target else { return };
-            let clear = machines
-                .iter()
-                .all(|(_, t, _)| t.translation.distance(target) > 5.5);
-            if !clear {
-                tool.last_action = "Too close to another machine".into();
-                return;
-            }
-            spawn_machine(&mut commands, &assets, &mut factory, &planet, kind, target);
-            tool.last_action = format!("Built {}", kind.name());
+            commands.client_trigger(BuildRequest {
+                kind,
+                point: target.into(),
+            });
         }
         ToolMode::Link => {
             let Some(e) = tool.hover_machine else {
@@ -562,23 +694,8 @@ fn build_input(
                 }
                 Some(from) => {
                     tool.link_from = None;
-                    let (Ok((_, ta, ma)), Ok((_, tb, mb))) = (machines.get(from), machines.get(e))
-                    else {
-                        return;
-                    };
-                    match factory.connect(ma.node, mb.node, CONVEYOR_CAPACITY) {
-                        Some(edge) => {
-                            spawn_conveyor(
-                                &mut commands,
-                                &assets,
-                                edge,
-                                (from, port(ta)),
-                                (e, port(tb)),
-                            );
-                            tool.last_action =
-                                format!("Conveyor {} -> {}", ma.kind.name(), mb.kind.name());
-                        }
-                        None => tool.last_action = "Can't connect those".into(),
+                    if machines.contains(from) {
+                        commands.client_trigger(LinkRequest { from, to: e });
                     }
                 }
             }
@@ -587,28 +704,91 @@ fn build_input(
     }
 }
 
+/// Host: builds a machine for a player.
+fn on_build(
+    req: On<FromClient<BuildRequest>>,
+    mut commands: Commands,
+    mut factory: ResMut<FactoryRes>,
+    planet: Option<Res<PlanetRes>>,
+    machines: Query<&Placed, With<Machine>>,
+) {
+    let Some(planet) = planet else { return };
+    let target = Vec3::from(req.point);
+    let clear = machines.iter().all(|p| p.pos().distance(target) > 5.5);
+    let text = if clear {
+        spawn_machine(&mut commands, &mut factory, &planet, req.kind, target);
+        format!("Built {}", req.kind.name())
+    } else {
+        "Too close to another machine".into()
+    };
+    net::reply(&mut commands, req.client_id, text);
+}
+
+/// Host: runs a conveyor for a player.
+fn on_link(
+    req: On<FromClient<LinkRequest>>,
+    mut commands: Commands,
+    mut factory: ResMut<FactoryRes>,
+    machines: Query<(&Machine, &Node)>,
+) {
+    let (Ok((ma, na)), Ok((mb, nb))) = (machines.get(req.from), machines.get(req.to)) else {
+        return;
+    };
+    let text = match factory.connect(na.0, nb.0, CONVEYOR_CAPACITY) {
+        Some(edge) => {
+            spawn_conveyor(&mut commands, edge, req.from, req.to);
+            format!("Conveyor {} -> {}", ma.kind.name(), mb.kind.name())
+        }
+        None => "Can't connect those".into(),
+    };
+    net::reply(&mut commands, req.client_id, text);
+}
+
+/// Host: removes a machine and its conveyors for a player.
+fn on_remove(
+    req: On<FromClient<RemoveRequest>>,
+    mut commands: Commands,
+    mut factory: ResMut<FactoryRes>,
+    machines: Query<(&Machine, &Node)>,
+    conveyors: Query<(Entity, &Conveyor)>,
+) {
+    let e = req.machine;
+    let Ok((m, node)) = machines.get(e) else {
+        return;
+    };
+    factory.remove_node(node.0);
+    for (ce, c) in &conveyors {
+        if c.from == e || c.to == e {
+            commands.entity(ce).despawn();
+        }
+    }
+    commands.entity(e).despawn();
+    net::reply(
+        &mut commands,
+        req.client_id,
+        format!("Removed {}", m.kind.name()),
+    );
+}
+
 fn draw_previews(
     tool: Res<Tool>,
-    planet: Res<PlanetRes>,
     players: Query<&Player>,
-    machines: Query<(Entity, &Transform, &Machine)>,
+    machines: Query<(Entity, &Placed, &Machine)>,
     mut gizmos: Gizmos,
 ) {
     let color = Color::srgb(0.4, 0.9, 1.0);
     if let Some(e) = tool.hover_machine
-        && let Ok((_, t, _)) = machines.get(e)
+        && let Ok((_, p, _)) = machines.get(e)
     {
-        let up = t.translation.normalize();
-        let iso = Isometry3d::new(
-            t.translation + up * 0.2,
-            Quat::from_rotation_arc(Vec3::Z, up),
-        );
+        let pos = p.pos();
+        let up = pos.normalize();
+        let iso = Isometry3d::new(pos + up * 0.2, Quat::from_rotation_arc(Vec3::Z, up));
         gizmos.circle(iso, PICK_RADIUS, color);
     }
     match tool.mode {
         ToolMode::Build(_) => {
             if let Some(target) = tool.target {
-                let frame = surface_frame(&planet, target);
+                let frame = surface_frame(target);
                 let tf = Transform::from_translation(frame.translation + frame.up() * 1.5)
                     .with_rotation(frame.rotation)
                     .with_scale(Vec3::new(4.5, 3.0, 4.5));
@@ -617,9 +797,9 @@ fn draw_previews(
         }
         ToolMode::Link => {
             if let (Some(from), Ok(p)) = (tool.link_from, players.single())
-                && let Ok((_, t, _)) = machines.get(from)
+                && let Ok((_, placed, _)) = machines.get(from)
             {
-                let a = port(t);
+                let a = port(placed.pos());
                 let b = tool.target.unwrap_or(p.eye() + p.look_dir() * 10.0);
                 gizmos.line(a, b, color);
             }
@@ -635,9 +815,8 @@ fn draw_previews(
 fn draw_conveyor_flow(
     time: Res<Time>,
     mut phase: Local<f64>,
-    factory: Res<FactoryRes>,
-    conveyors: Query<&Conveyor>,
-    transforms: Query<&Transform, With<Machine>>,
+    conveyors: Query<(&Conveyor, &ConveyorFlow)>,
+    machines: Query<&Placed>,
     mut gizmos: Gizmos<FlowGizmos>,
 ) {
     const SPEED: f64 = 3.0;
@@ -645,22 +824,22 @@ fn draw_conveyor_flow(
     *phase += time.delta_secs_f64() * SPEED;
     let offset = phase.rem_euclid(SPACING);
     let first_slot = (*phase / SPACING).floor() as i64;
-    for c in &conveyors {
-        let Some(edge) = factory.edge(c.edge) else {
-            continue;
-        };
-        let fill = (edge.rate / CONVEYOR_CAPACITY).clamp(0.0, 1.0);
+    for (c, flow) in &conveyors {
+        let fill = (flow.rate as f64 / CONVEYOR_CAPACITY).clamp(0.0, 1.0);
         if fill < 0.002 {
             continue;
         }
-        let (Ok(ta), Ok(tb)) = (transforms.get(c.from), transforms.get(c.to)) else {
+        let (Ok(pa), Ok(pb)) = (machines.get(c.from), machines.get(c.to)) else {
             continue;
         };
-        let (a, b) = (port(ta), port(tb));
+        let (a, b) = (port(pa.pos()), port(pb.pos()));
         let len = a.distance(b) as f64;
         let dir = (b - a).normalize();
         let up = ((a + b) * 0.5).normalize();
-        let color = edge.last_item.map_or(Color::WHITE, palette::item_color);
+        let color = flow
+            .item
+            .and_then(|i| Item::ALL.get(i as usize))
+            .map_or(Color::WHITE, |&i| palette::item_color(i));
         // Even a trickle shows some blocks.
         let shown = 0.15 + 0.85 * fill;
         let mut i = 0i64;

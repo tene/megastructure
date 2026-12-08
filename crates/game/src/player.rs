@@ -4,10 +4,12 @@
 //! vector in the local tangent plane, so walking around the moon never flips
 //! the view. Gravity comes from the planet's remaining mass.
 
-use crate::terrain::{LodFocus, PlanetRes, TerrainEdited};
+use crate::net::{DigRequest, GameState, TeamStats, is_authority};
+use crate::terrain::{LodFocus, PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy_replicon::prelude::*;
 use planet::{Material, Resource, ScanResult, Yield};
 
 pub const EYE_HEIGHT: f32 = 1.7;
@@ -31,6 +33,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Inventory>()
             .init_resource::<Tool>()
+            .add_observer(on_dig)
             .add_systems(Startup, gizmos_on_top)
             .add_systems(
                 Update,
@@ -42,12 +45,20 @@ impl Plugin for PlayerPlugin {
                     use_tool,
                     draw_target,
                 )
-                    .chain(),
+                    .chain()
+                    .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                PostUpdate,
+                publish_team_stats
+                    .run_if(is_authority)
+                    .run_if(in_state(GameState::Playing)),
             );
     }
 }
 
-/// Everything the player has dug up, in kg.
+/// Everything the team has dug up by hand, in kg. Host only; players see
+/// [`TeamStats`].
 #[derive(Resource, Default)]
 pub struct Inventory(pub Yield);
 
@@ -315,16 +326,14 @@ fn move_player(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn use_tool(
+    mut commands: Commands,
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    mut planet: ResMut<PlanetRes>,
+    planet: Res<PlanetRes>,
     players: Query<&Player>,
     mut tool: ResMut<Tool>,
-    mut inventory: ResMut<Inventory>,
-    mut edited: MessageWriter<TerrainEdited>,
 ) {
     let Ok(p) = players.single() else { return };
     let reach = if p.flying { FLY_REACH } else { HAND_REACH };
@@ -355,31 +364,71 @@ fn use_tool(
     }
     let Some(target) = tool.target else { return };
     tool.cooldown = DIG_INTERVAL;
-    let radius = tool.radius;
-    let step = (radius * 0.35).max(0.5);
+    commands.client_trigger(DigRequest {
+        target: target.into(),
+        radius: tool.radius,
+        dump: !digging,
+    });
+}
 
-    let result = if digging {
-        let r = planet.dig(target, radius, step);
+/// Host: digs or dumps for a player.
+fn on_dig(
+    req: On<FromClient<DigRequest>>,
+    mut commands: Commands,
+    planet: Option<ResMut<PlanetRes>>,
+    mut log: ResMut<TerrainLog>,
+    mut inventory: ResMut<Inventory>,
+    mut edited: MessageWriter<TerrainEdited>,
+) {
+    let Some(mut planet) = planet else { return };
+    let centre = req.target;
+    let radius = req.radius.clamp(0.5, 80.0);
+    let step = (radius * 0.35).max(0.5);
+    let text = if !req.dump {
+        let op = TerrainOp::Dig {
+            centre,
+            radius,
+            depth: step,
+        };
+        let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
         inventory.0.add_all(&r.mined);
-        tool.last_action = format!("Dug {}", format_mass(r.mined.total()));
-        r
+        format!("Dug {}", format_mass(r.mined.total()))
     } else {
         let have = inventory.0.get(Resource::Regolith);
         if have <= 0.0 {
-            tool.last_action = "No regolith to dump: dig some first".into();
-            return;
+            "No regolith to dump: dig some first".into()
+        } else {
+            let op = TerrainOp::Dump {
+                centre,
+                radius,
+                height: step,
+            };
+            let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
+            inventory.0.add(Resource::Regolith, -r.placed_kg.min(have));
+            format!("Dumped {}", format_mass(r.placed_kg))
         }
-        let r = planet.dump(target, radius, step);
-        let used = r.placed_kg.min(have);
-        inventory.0.add(Resource::Regolith, -used);
-        tool.last_action = format!("Dumped {}", format_mass(r.placed_kg));
-        r
     };
-    if result.samples_changed > 0 {
-        edited.write(TerrainEdited {
-            dir: result.affected_dir,
-            angle: result.affected_angle,
-        });
+    crate::net::reply(&mut commands, req.client_id, text);
+}
+
+/// Host: copies the team's totals into the replicated [`TeamStats`].
+fn publish_team_stats(
+    inventory: Res<Inventory>,
+    stats: Res<crate::factory::FactoryStats>,
+    mut team: Query<&mut TeamStats>,
+) {
+    if !(inventory.is_changed() || stats.is_changed()) {
+        return;
+    }
+    let Ok(mut team) = team.single_mut() else {
+        return;
+    };
+    let new = TeamStats {
+        mined: inventory.0.0,
+        tailings: stats.tailings,
+    };
+    if *team != new {
+        *team = new;
     }
 }
 

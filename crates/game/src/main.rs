@@ -1,4 +1,8 @@
-//! Megastructure, prototype 1: dig a moon.
+//! Megastructure: dig a moon, together.
+//!
+//! `megastructure` hosts a game that others on the same network can join;
+//! `megastructure join` finds one and joins it; `megastructure join ADDRESS`
+//! joins a host directly; `megastructure solo` turns networking off.
 //!
 //! Environment variables (handy for testing and screenshots):
 //! - `MEGA_SEED`: world seed (default 1234).
@@ -12,6 +16,7 @@
 
 mod factory;
 mod hud;
+mod net;
 mod palette;
 mod player;
 mod terrain;
@@ -19,15 +24,23 @@ mod terrain;
 use bevy::light::light_consts::lux;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use planet::{Planet, PlanetSpec};
+use bevy_replicon::prelude::*;
+use net::{GameState, LocalId, Role};
 use player::{Inventory, Player, PlayerPlugin, spawn_player};
-use terrain::{PlanetRes, TerrainEdited, TerrainPlugin};
+use terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, TerrainPlugin, edit_terrain};
 
 fn main() -> AppExit {
     let seed = std::env::var("MEGA_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1234);
+    let launch = match net::Launch::from_args() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return AppExit::error();
+        }
+    };
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -41,29 +54,30 @@ fn main() -> AppExit {
             brightness: 120.0,
             ..default()
         })
-        .insert_resource(PlanetRes(Planet::new(PlanetSpec::starter_moon(seed))))
         .add_plugins((
+            net::NetPlugin { launch, seed },
             TerrainPlugin,
             PlayerPlugin,
             factory::FactoryPlugin,
             hud::HudPlugin,
         ))
-        .add_systems(Startup, setup)
-        .add_systems(PostStartup, demo_factory)
-        .add_systems(Update, auto_screenshot)
+        .add_systems(Startup, spawn_sun)
+        .add_systems(
+            OnEnter(GameState::Playing),
+            (setup, demo_factory.run_if(net::is_authority)).chain(),
+        )
+        .add_systems(
+            Update,
+            (auto_screenshot, test_actions).run_if(in_state(GameState::Playing)),
+        )
         .run()
 }
 
 /// Where the player starts: mid-latitudes, away from the icy poles.
 const SPAWN_DIR: Vec3 = Vec3::new(0.45, 0.55, 0.70);
 
-fn setup(
-    mut commands: Commands,
-    mut planet: ResMut<PlanetRes>,
-    mut inventory: ResMut<Inventory>,
-    mut edited: MessageWriter<TerrainEdited>,
-) {
-    // A low sun, so pits and craters cast long shadows.
+/// A low sun, so pits and craters cast long shadows.
+fn spawn_sun(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: lux::FULL_DAYLIGHT * 0.8,
@@ -72,16 +86,40 @@ fn setup(
         },
         Transform::default().looking_to(Vec3::new(-0.8, -0.35, -0.5), Vec3::Y),
     ));
+}
+
+/// Puts the player in the world once it has loaded (straight away when
+/// hosting; when the host's world arrives when joining).
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
+fn setup(
+    mut commands: Commands,
+    mut planet: ResMut<PlanetRes>,
+    mut inventory: ResMut<Inventory>,
+    mut log: ResMut<TerrainLog>,
+    mut edited: MessageWriter<TerrainEdited>,
+    role: Res<Role>,
+    id: Res<LocalId>,
+) {
+    let joined = *role == Role::Client;
+    let view = std::env::var("MEGA_VIEW").unwrap_or_default();
+    if joined && view != "factory" {
+        // Near the host's start, a few metres apart from everyone else.
+        let up = SPAWN_DIR.normalize();
+        let side = up.any_orthonormal_vector();
+        let turn = Quat::from_axis_angle(up, (id.0 % 360) as f32 * 0.01745);
+        let dir = (up + turn * side * (6.0 / planet.spec.radius)).normalize();
+        spawn_player(&mut commands, &planet, dir, false, 0.5, 0.0);
+        return;
+    }
 
     if std::env::var("MEGA_TOOL").as_deref() == Ok("scan") {
         commands.queue(|world: &mut World| {
             world.resource_mut::<player::Tool>().mode = player::ToolMode::Scan
         });
     }
-    let view = std::env::var("MEGA_VIEW").unwrap_or_default();
     match view.as_str() {
         "orbit" => {
-            dig_demo_pit(&mut planet, &mut inventory, &mut edited);
+            dig_demo_pit(&mut planet, &mut inventory, &mut log, &mut edited);
             let dir = SPAWN_DIR.normalize();
             let ground = planet.height_at_dir(dir.as_dvec3());
             spawn_player(&mut commands, &planet, dir, true, 1.6 * ground, 0.0);
@@ -94,7 +132,7 @@ fn setup(
             });
         }
         "rim" => {
-            dig_demo_pit(&mut planet, &mut inventory, &mut edited);
+            dig_demo_pit(&mut planet, &mut inventory, &mut log, &mut edited);
             let pit = SPAWN_DIR.normalize();
             // Stand off to one side, up in the air, looking down into the pit.
             let side = pit.any_orthonormal_vector();
@@ -141,7 +179,9 @@ fn setup(
             let target = demo_deposit_dir(&planet);
             let side = target.any_orthonormal_vector();
             let back = target.cross(side);
-            let dir = (target + (side * 14.0 - back * 40.0) / planet.spec.radius).normalize();
+            // A joining player stands in front, where the host can see them.
+            let away = if joined { 25.0 } else { 40.0 };
+            let dir = (target + (side * 14.0 - back * away) / planet.spec.radius).normalize();
             spawn_player(&mut commands, &planet, dir, true, 22.0, -0.38);
             commands.queue(move |world: &mut World| {
                 let mut q = world.query::<&mut Player>();
@@ -178,7 +218,6 @@ fn demo_deposit_dir(planet: &PlanetRes) -> Vec3 {
 fn demo_factory(
     mut commands: Commands,
     planet: Res<PlanetRes>,
-    assets: Res<factory::MachineAssets>,
     mut fac: ResMut<factory::FactoryRes>,
 ) {
     if std::env::var("MEGA_VIEW").as_deref() != Ok("factory") {
@@ -199,21 +238,18 @@ fn demo_factory(
     ];
     let mut placed = Vec::new();
     for (dir, kind) in spots.into_iter().zip(kinds) {
-        let (e, node) =
-            factory::spawn_machine(&mut commands, &assets, &mut fac, &planet, kind, dir * r);
-        let ground = dir * planet.height_at_dir(dir.as_dvec3());
-        placed.push((e, Transform::from_translation(ground), node));
+        placed.push(factory::spawn_machine(
+            &mut commands,
+            &mut fac,
+            &planet,
+            kind,
+            dir * r,
+        ));
     }
     for w in placed.windows(2) {
-        let (a, b) = (&w[0], &w[1]);
-        if let Some(edge) = fac.connect(a.2, b.2, factory::CONVEYOR_CAPACITY) {
-            factory::spawn_conveyor(
-                &mut commands,
-                &assets,
-                edge,
-                (a.0, factory::port(&a.1)),
-                (b.0, factory::port(&b.1)),
-            );
+        let (a, b) = (w[0], w[1]);
+        if let Some(edge) = fac.connect(a.1, b.1, factory::CONVEYOR_CAPACITY) {
+            factory::spawn_conveyor(&mut commands, edge, a.0, b.0);
         }
     }
 }
@@ -223,16 +259,44 @@ fn demo_factory(
 fn dig_demo_pit(
     planet: &mut PlanetRes,
     inventory: &mut Inventory,
+    log: &mut TerrainLog,
     edited: &mut MessageWriter<TerrainEdited>,
 ) {
     let dir = SPAWN_DIR.normalize();
     for (radius, depth) in [(45.0, 30.0), (22.0, 80.0), (10.0, 340.0)] {
         let centre = dir * planet.height_at_dir(dir.as_dvec3());
-        let r = planet.dig(centre, radius, depth);
+        let op = TerrainOp::Dig {
+            centre: centre.into(),
+            radius,
+            depth,
+        };
+        let r = edit_terrain(planet, log, edited, op);
         inventory.0.add_all(&r.mined);
-        edited.write(TerrainEdited {
-            dir: r.affected_dir,
-            angle: r.affected_angle,
+    }
+}
+
+/// For `MEGA_TEST=actions`: after a moment, dig a hole and build a silo
+/// beside it in front of the player, the same way clicks do, to test
+/// requests to the host.
+fn test_actions(mut commands: Commands, mut frame: Local<u32>, players: Query<&Player>) {
+    if std::env::var("MEGA_TEST").as_deref() != Ok("actions") {
+        return;
+    }
+    *frame += 1;
+    let Ok(p) = players.single() else { return };
+    let ahead = p.pos + p.forward * 14.0;
+    let side = p.pos + p.forward * 14.0 + p.right() * 9.0;
+    if (30..40).contains(&*frame) {
+        commands.client_trigger(net::DigRequest {
+            target: ahead.into(),
+            radius: 4.0,
+            dump: false,
+        });
+    }
+    if *frame == 45 {
+        commands.client_trigger(net::BuildRequest {
+            kind: factory::MachineKind::Storage,
+            point: side.into(),
         });
     }
 }
