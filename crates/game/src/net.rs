@@ -457,7 +457,8 @@ fn on_netcode_error(
     } else if text.contains("No route to host") || text.contains("os error 65") {
         format!(
             "Can't send to {addr} ({text}). On macOS, allow your terminal app in System \
-             Settings > Privacy & Security > Local Network."
+             Settings > Privacy & Security > Local Network, quit and reopen it, and run \
+             the game outside tmux or screen."
         )
     } else {
         format!("Network error with {addr}: {text}")

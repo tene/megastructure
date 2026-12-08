@@ -130,8 +130,10 @@ servers to connect"), the host never answered.
   other computers on your network, and a program started from a terminal
   counts as the terminal app. On both computers, allow Terminal (or iTerm,
   VS Code, ...) in System Settings, Privacy & Security, Local Network, then
-  restart it. Apple's own tools such as `nc` are exempt, so they work even
-  when the game can't.
+  quit and reopen it. Run the game from a plain terminal tab, not inside
+  tmux or screen, whose background server doesn't get the terminal's
+  permission. The tell is "No route to host (os error 65)". Apple's own
+  tools such as `nc` are exempt, so they work even when the game can't.
 - **Firewall, on both computers:** the game uses only UDP 5000-5001, and
   to the macOS firewall even the joining game's wait for the host's answer
   counts as incoming. macOS: System Settings, Network, Firewall, Options,
