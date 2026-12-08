@@ -6,6 +6,7 @@ use crate::factory::Placed;
 use crate::net::GameState;
 use crate::swarm::ColonyView;
 use crate::terrain::PlanetRes;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 /// The melt stands this far above the pit floor, so it covers it.
@@ -56,6 +57,7 @@ fn spawn_melt(
         Melt,
         Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(material),
+        NotShadowCaster,
         Transform::from_scale(Vec3::splat(melt_radius(&planet))),
     ));
 }

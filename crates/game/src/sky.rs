@@ -1,10 +1,13 @@
 //! The sun, and the Dyson swarm the team builds around it. Both sit far
 //! off in the sky and follow the camera, so they look infinitely distant.
+//! None of it casts shadows: the sun disc sits right in the sunlight's
+//! path, so it would throw a big round shadow that follows the player.
 
 use crate::net::GameState;
 use crate::player::Player;
 use crate::progress::Progress;
 use crate::terrain::PlanetRes;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 /// Direction from the world to the sun (the opposite of the sunlight).
@@ -75,11 +78,13 @@ fn spawn_sky(
             c.spawn((
                 Mesh3d(ball.clone()),
                 MeshMaterial3d(sun),
+                NotShadowCaster,
                 Transform::from_translation(centre).with_scale(Vec3::splat(SUN_RADIUS)),
             ));
             c.spawn((
                 Mesh3d(ball),
                 MeshMaterial3d(halo),
+                NotShadowCaster,
                 Transform::from_translation(centre).with_scale(Vec3::splat(SUN_RADIUS * 1.6)),
             ));
             for index in 0..COLLECTORS {
@@ -91,6 +96,7 @@ fn spawn_sky(
                     },
                     Mesh3d(chip.clone()),
                     MeshMaterial3d(collector.clone()),
+                    NotShadowCaster,
                     Transform::from_translation(centre).with_scale(Vec3::splat(40.0)),
                     Visibility::Hidden,
                 ));
