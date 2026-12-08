@@ -146,6 +146,8 @@ pub struct Planet {
     pub spec: PlanetSpec,
     edits: HashMap<EditTileKey, Box<[SampleEdit; EDIT_TILE_LEN]>>,
     excavations: Vec<ExcavationSlot>,
+    /// Molten core pumped out so far, kg.
+    core_drained: f64,
     initial_mass: f64,
     /// Mass added minus mass removed since creation, kg.
     mass_change: f64,
@@ -163,6 +165,7 @@ impl Planet {
             spec,
             edits: HashMap::new(),
             excavations: Vec::new(),
+            core_drained: 0.0,
             initial_mass,
             mass_change: 0.0,
             game_g,
@@ -179,6 +182,52 @@ impl Planet {
 
     pub fn mass(&self) -> f64 {
         self.initial_mass + self.mass_change
+    }
+
+    /// Mass of the molten core when the planet was made, kg.
+    pub fn initial_core_mass(&self) -> f64 {
+        let r = self.spec.core_radius as f64;
+        4.0 / 3.0 * std::f64::consts::PI * r * r * r * Material::Core.density()
+    }
+
+    /// Molten core left, kg.
+    pub fn core_mass(&self) -> f64 {
+        (self.initial_core_mass() - self.core_drained).max(0.0)
+    }
+
+    /// Radius of what's left of the molten core. Pumping the core lowers
+    /// it: the melt stays a sphere and the space above it is left empty.
+    pub fn core_radius_now(&self) -> f32 {
+        let v = self.core_mass() / Material::Core.density();
+        (v * 3.0 / (4.0 * std::f64::consts::PI)).cbrt() as f32
+    }
+
+    /// Pumps up to `kg` of molten core out through an excavation that has
+    /// reached it, and lowers that excavation's floor to follow the melt
+    /// down. Returns what came out (as core metal) plus any wall the
+    /// deeper floor cut away.
+    pub fn tap_core(&mut self, id: u32, kg: f64) -> EditResult {
+        let Some(slot) = self.excavations.iter().find(|s| s.id == id).copied() else {
+            return EditResult::default();
+        };
+        if slot.exc.floor > self.core_radius_now() + 0.01 {
+            return EditResult::default();
+        }
+        let kg = kg.clamp(0.0, self.core_mass());
+        self.core_drained += kg;
+        self.mass_change -= kg;
+        let floor = self.core_radius_now();
+        let mut res = self.excavate(id, slot.exc.centre, slot.exc.radius, floor);
+        res.mined.add(Resource::CoreMetal, kg);
+        if kg > 0.0 {
+            res.samples_changed = res.samples_changed.max(1);
+            res.affected_dir = slot.exc.centre;
+            res.affected_angle = res.affected_angle.max(
+                slot.exc
+                    .reach_angle(self.ground_ceiling(), self.spec.radius),
+            );
+        }
+        res
     }
 
     /// Fraction of the original mass that has been removed.
@@ -603,7 +652,7 @@ impl Planet {
 
     /// Creates or deepens excavation `id`. An excavation only ever grows:
     /// the floor never rises and the radius never shrinks, and the floor
-    /// stops at the molten core. Returns what was removed.
+    /// stops at the surface of the molten core. Returns what was removed.
     ///
     /// The mass removed is integrated over a sparser grid than the terrain
     /// (about 60 000 columns however big the pit), which is plenty for
@@ -614,7 +663,7 @@ impl Planet {
         let mut exc = Excavation {
             centre,
             radius: radius.max(0.0),
-            floor: floor.max(self.spec.core_radius),
+            floor: floor.max(self.core_radius_now()),
         };
         let slot = self.excavations.iter().position(|s| s.id == id);
         if let Some(k) = slot {
@@ -661,8 +710,14 @@ impl Planet {
                     shell_mass(omega, rubble_lo, h0, Material::Rubble.density()),
                 );
             }
-            if new_s < floor {
-                column_yield(&this.spec, d, omega, new_s, floor, base, &mut y);
+            // Below the original core surface, the melt that was there has
+            // been pumped out already (see `tap_core`).
+            let lo = new_s.max(this.spec.core_radius);
+            if lo < floor {
+                column_yield(&this.spec, d, omega, lo, floor, base, &mut y);
+            }
+            if y.total() <= 0.0 {
+                return None;
             }
             Some(y)
         });
@@ -872,7 +927,8 @@ fn column_yield(
             let bulk = match mat {
                 Material::Regolith | Material::Rubble => Resource::Regolith,
                 Material::Anorthosite | Material::Basalt => Resource::Rock,
-                Material::Mantle | Material::Core => Resource::MantleRock,
+                Material::Mantle => Resource::MantleRock,
+                Material::Core => Resource::CoreMetal,
             };
             out.add(bulk, rest);
         }
@@ -1181,5 +1237,34 @@ mod tests {
         // Rubble can't be piled above an excavation's floor.
         let r = p.dump(dir.as_vec3() * h, 3.0, 5.0);
         assert_eq!(r.placed_kg, 0.0);
+    }
+
+    #[test]
+    fn tapping_the_core_drains_it_and_lowers_the_pit() {
+        let dir = DVec3::new(0.5, 0.5, -0.7).normalize();
+        let mut p = pebble();
+        let core0 = p.spec.core_radius;
+        // Not at the core yet: nothing to tap.
+        p.excavate(2, dir, 8.0, 150.0);
+        assert_eq!(p.tap_core(2, 1e9).mined.total(), 0.0);
+        p.excavate(2, dir, 8.0, 0.0);
+        assert!((p.height_at_dir(dir) - core0).abs() < 0.01);
+        let before = p.mass();
+        let half = p.initial_core_mass() / 2.0;
+        let r = p.tap_core(2, half);
+        assert!(close(r.mined.get(Resource::CoreMetal), half, 1e-9));
+        // The rest of the mass that came out is wall cut by the deeper
+        // floor, and it is all accounted for.
+        assert!(close(before - p.mass(), r.mined.total(), 1e-9));
+        let core1 = p.core_radius_now();
+        assert!(
+            close(core1 as f64, core0 as f64 * 0.5f64.cbrt(), 1e-4),
+            "{core1}"
+        );
+        assert!((p.height_at_dir(dir) - core1).abs() < 0.01);
+        // Draining the rest empties it.
+        p.tap_core(2, 1e15);
+        assert_eq!(p.core_mass(), 0.0);
+        assert_eq!(p.core_radius_now(), 0.0);
     }
 }

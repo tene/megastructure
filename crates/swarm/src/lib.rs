@@ -11,7 +11,8 @@
 //! Robots are counted, not simulated one by one, so a colony costs the same
 //! with ten robots or ten billion. The game draws a few hundred of them for
 //! show. Ore the robots dig up is handed to the player's factory; the swarm
-//! lives off the trace iron in ordinary rock.
+//! lives off the trace iron in ordinary rock. Once a pit reaches the molten
+//! core, the robots pump the melt out instead.
 
 use planet::{Resource, Yield};
 
@@ -50,7 +51,7 @@ impl Default for Params {
 pub fn is_ore(r: Resource) -> bool {
     matches!(
         r,
-        Resource::IronOre | Resource::Ilmenite | Resource::WaterIce
+        Resource::IronOre | Resource::Ilmenite | Resource::WaterIce | Resource::CoreMetal
     )
 }
 
@@ -71,8 +72,11 @@ pub struct Colony {
     pub dug: f64,
     /// Pit depth, m. Deeper pits have more wall for robots to work.
     pub depth: f32,
-    /// Set once the floor reaches the core: the colony stops digging.
+    /// Set once the floor reaches the molten core: from then on the robots
+    /// pump the melt instead of digging rock.
     pub at_core: bool,
+    /// Set once there's nothing left to dig or pump: the colony rests.
+    pub done: bool,
 }
 
 impl Colony {
@@ -86,6 +90,7 @@ impl Colony {
             dug: 0.0,
             depth: 0.0,
             at_core: false,
+            done: false,
         }
     }
 
@@ -104,7 +109,7 @@ impl Colony {
 
     /// Robots actually digging.
     pub fn working(&self) -> u64 {
-        if self.at_core {
+        if self.done {
             0
         } else {
             self.robots.min(self.capacity())
@@ -196,6 +201,8 @@ mod tests {
         assert!(c.working() < c.robots);
         assert_eq!(c.working(), c.capacity());
         c.at_core = true;
+        assert!(c.dig_rate() > 0.0);
+        c.done = true;
         assert_eq!(c.dig_rate(), 0.0);
     }
 
