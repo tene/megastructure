@@ -132,8 +132,10 @@ servers to connect"), the host never answered.
   VS Code, ...) in System Settings, Privacy & Security, Local Network, then
   restart it. Apple's own tools such as `nc` are exempt, so they work even
   when the game can't.
-- **Firewall:** the game uses only UDP 5000-5001. macOS: System Settings,
-  Network, Firewall, Options, allow `target/release/megastructure`. Linux
+- **Firewall, on both computers:** the game uses only UDP 5000-5001, and
+  to the macOS firewall even the joining game's wait for the host's answer
+  counts as incoming. macOS: System Settings, Network, Firewall, Options,
+  allow incoming connections for `target/release/megastructure`. Linux
   with ufw: `sudo ufw allow 5000:5001/udp`. Windows: allow the app on
   private networks.
 - Clocks more than five minutes apart also make the host ignore joins.

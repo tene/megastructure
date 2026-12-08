@@ -451,8 +451,8 @@ fn on_netcode_error(
         // firewall dropping UDP.
         format!(
             "Couldn't reach {addr}. On macOS, allow your terminal app in System Settings > \
-             Privacy & Security > Local Network on both computers. Also check the host's \
-             firewall allows megastructure (UDP {GAME_PORT}-{DISCOVERY_PORT})."
+             Privacy & Security > Local Network on both computers, and allow megastructure \
+             incoming connections in both computers' firewalls (UDP {GAME_PORT}-{DISCOVERY_PORT})."
         )
     } else if text.contains("No route to host") || text.contains("os error 65") {
         format!(
