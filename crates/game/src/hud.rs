@@ -18,7 +18,7 @@ impl Plugin for HudPlugin {
             .add_systems(
                 Update,
                 (
-                    update.run_if(in_state(GameState::Playing)),
+                    (update, goal_panel).run_if(in_state(GameState::Playing)),
                     waiting.run_if(not(in_state(GameState::Playing))),
                 ),
             );
@@ -27,6 +27,9 @@ impl Plugin for HudPlugin {
 
 #[derive(Component)]
 struct HudText;
+
+#[derive(Component)]
+struct GoalText;
 
 fn setup(mut commands: Commands) {
     commands.spawn((
@@ -42,6 +45,22 @@ fn setup(mut commands: Commands) {
         HudText,
     ));
     commands.spawn((
+        Text::new(""),
+        TextFont::from_font_size(15.0),
+        TextColor(Color::srgb(1.0, 0.86, 0.55)),
+        TextShadow::default(),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(12),
+            right: px(12),
+            max_width: px(470),
+            padding: UiRect::all(px(8)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)),
+        GoalText,
+    ));
+    commands.spawn((
         Text::new("+"),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.7)),
         Node {
@@ -51,6 +70,23 @@ fn setup(mut commands: Commands) {
             ..default()
         },
     ));
+}
+
+/// The current goal and the Dyson swarm, top right.
+fn goal_panel(
+    planet: Res<PlanetRes>,
+    progress: Query<&crate::progress::Progress>,
+    mut text: Query<&mut Text, With<GoalText>>,
+) {
+    let (Ok(p), Ok(mut text)) = (progress.single(), text.single_mut()) else {
+        return;
+    };
+    let mut s = String::new();
+    crate::progress::describe(p, planet.core_mass(), &mut s);
+    let s = s.trim_end();
+    if text.0 != s {
+        text.0 = s.to_string();
+    }
 }
 
 /// Before the world arrives: just the connection status.
@@ -213,7 +249,8 @@ fn update(
         ToolMode::Build(kind) => {
             let _ = writeln!(
                 s,
-                "[3-5] BUILD {}   click to place   {}",
+                "[{}] BUILD {}   click to place   {}",
+                kind.key(),
                 kind.name(),
                 tool.last_action
             );
@@ -265,7 +302,7 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  X remove
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  X remove
 F fly (Space/Ctrl up/down)",
     );
     text.0 = s;

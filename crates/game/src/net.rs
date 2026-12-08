@@ -227,6 +227,7 @@ impl Plugin for NetPlugin {
             .replicate::<ConveyorFlow>()
             .replicate::<Avatar>()
             .replicate::<TeamStats>()
+            .replicate::<crate::progress::Progress>()
             .replicate::<crate::swarm::ColonyView>()
             .add_client_message::<Pose>(Channel::Unreliable)
             .add_client_event::<DigRequest>(Channel::Ordered)
@@ -370,7 +371,19 @@ fn start_host(
 
 /// The team inventory.
 fn spawn_shared(mut commands: Commands) {
-    commands.spawn((TeamStats::default(), Replicated));
+    commands.spawn((
+        TeamStats::default(),
+        crate::progress::Progress {
+            reached: crate::progress::starting_milestone(),
+            // For testing the swarm's look: MEGA_LAUNCHED=kg.
+            launched: std::env::var("MEGA_LAUNCHED")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0),
+            ..default()
+        },
+        Replicated,
+    ));
 }
 
 fn start_search(mut commands: Commands, mut status: ResMut<NetStatus>) {

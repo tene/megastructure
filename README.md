@@ -105,6 +105,33 @@ pit that is pumping lights up orange.
 
 `MEGA_VIEW=core` starts above a hub whose pit already reaches the core.
 
+## Goals: from a foundry to a Dyson swarm
+
+![The sun, ringed by collectors launched from the moon's core](docs/images/dyson.png)
+
+The panel at the bottom right shows the team's current goal. Each one is
+paid for out of the storage silos as material arrives, or by launching
+core metal, and unlocks something bigger:
+
+1. **Foundry**: 2 t of iron ingots in silos. Unlocks the swarm hub (7).
+2. **Launch rail**: 20 t of iron ingots and 2 t of titanium. Unlocks the
+   mass driver (8), which throws up to 100 t/s of core metal from the team
+   inventory into orbit around the sun.
+3. **First collectors**: launch 10 kt. Unlocks the launch loop (9), a
+   Lofstrom loop that throws a thousand times more.
+4. **Swarm ring**: launch 10 Mt.
+5. **Hollow moon**: launch the whole core.
+
+Launched metal becomes Dyson swarm collectors circling the sun, which you
+can see in the sky: the swarm fills in as you launch more (on a log scale,
+so the first launches show too).
+
+![A mass driver launching what the swarm pumps](docs/images/launch.png)
+
+For testing, `MEGA_MILESTONE=n` starts with n goals reached and
+`MEGA_LAUNCHED=kg` starts with that much launched. `MEGA_VIEW=dyson` looks
+at the sun.
+
 ## Co-op
 
 ![A second player's view: the host hovering over the shared factory](docs/images/coop.png)
