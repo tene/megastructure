@@ -363,6 +363,45 @@ fn pick_machine(
     best.map(|(e, _)| e)
 }
 
+/// What a drill placed at `target` would dig through: the average grade of
+/// each ore over its whole shaft, and how deep the ore starts.
+fn drill_forecast(planet: &PlanetRes, target: Vec3, out: &mut String) {
+    let up = target.normalize();
+    let steps = DRILL_MAX_DEPTH as usize;
+    let mut sum = [0.0f32; 3];
+    let mut first = [None::<usize>; 3];
+    for k in 0..steps {
+        let p = target - up * (k as f32 + 0.5);
+        let Some(mat) = planet.material_at_point(p) else {
+            continue;
+        };
+        let o = planet.spec.ores_at(p, mat);
+        for (i, g) in [o.iron, o.ilmenite, o.ice].into_iter().enumerate() {
+            sum[i] += g;
+            if g > 0.05 && first[i].is_none() {
+                first[i] = Some(k);
+            }
+        }
+    }
+    let _ = writeln!(out, "Drill here ({DRILL_MAX_DEPTH:.0} m shaft):");
+    let mut any = false;
+    for (i, kind) in planet::OreKind::ALL.into_iter().enumerate() {
+        if let Some(start) = first[i] {
+            any = true;
+            let avg = sum[i] / steps as f32;
+            let _ = writeln!(
+                out,
+                "  {:<10} avg {:>3.0}%, starts {start} m down",
+                kind.name(),
+                avg * 100.0
+            );
+        }
+    }
+    if !any {
+        out.push_str("  no ore: barren rock\n");
+    }
+}
+
 fn fmt_kg(kg: f64) -> String {
     crate::player::format_mass(kg)
 }
@@ -380,6 +419,11 @@ fn hover(
     let reach = if p.flying { 600.0 } else { 20.0 };
     tool.hover_machine = pick_machine(&machines, p.eye(), p.look_dir(), reach);
     info.0.clear();
+    if tool.mode == ToolMode::Build(MachineKind::Drill)
+        && let Some(target) = tool.target
+    {
+        drill_forecast(&planet, target, &mut info.0);
+    }
     let Some(e) = tool.hover_machine else { return };
     let Ok((_, _, m)) = machines.get(e) else {
         return;
@@ -584,41 +628,56 @@ fn draw_previews(
     }
 }
 
-/// Little blocks of material riding the belts, spaced by flow rate.
+/// Little blocks of material riding the belts. Blocks sit on a fixed grid
+/// that moves at belt speed; how full the belt is decides which grid slots
+/// carry a block, so blocks never jump or appear to run backwards when the
+/// rate changes.
 fn draw_conveyor_flow(
     time: Res<Time>,
+    mut phase: Local<f64>,
     factory: Res<FactoryRes>,
     conveyors: Query<&Conveyor>,
     transforms: Query<&Transform, With<Machine>>,
     mut gizmos: Gizmos<FlowGizmos>,
 ) {
-    let t = time.elapsed_secs();
+    const SPEED: f64 = 3.0;
+    const SPACING: f64 = 1.2;
+    *phase += time.delta_secs_f64() * SPEED;
+    let offset = phase.rem_euclid(SPACING);
+    let first_slot = (*phase / SPACING).floor() as i64;
     for c in &conveyors {
         let Some(edge) = factory.edge(c.edge) else {
             continue;
         };
-        if edge.rate < 1.0 {
+        let fill = (edge.rate / CONVEYOR_CAPACITY).clamp(0.0, 1.0);
+        if fill < 0.002 {
             continue;
         }
         let (Ok(ta), Ok(tb)) = (transforms.get(c.from), transforms.get(c.to)) else {
             continue;
         };
         let (a, b) = (port(ta), port(tb));
-        let len = a.distance(b);
-        let dir = (b - a) / len;
+        let len = a.distance(b) as f64;
+        let dir = (b - a).normalize();
         let up = ((a + b) * 0.5).normalize();
-        // Fuller belts carry blocks closer together.
-        let spacing = (6.0 - 5.0 * (edge.rate / CONVEYOR_CAPACITY) as f32).max(1.0);
-        let speed = 3.0;
         let color = edge.last_item.map_or(Color::WHITE, palette::item_color);
-        let mut s = (t * speed) % spacing;
-        while s < len {
-            let p = a + dir * s + up * 0.25;
-            let tf = Transform::from_translation(p)
-                .looking_to(dir, up)
-                .with_scale(Vec3::splat(0.4));
-            gizmos.cube(tf, color);
-            s += spacing;
+        // Even a trickle shows some blocks.
+        let shown = 0.15 + 0.85 * fill;
+        let mut i = 0i64;
+        loop {
+            let s = offset + i as f64 * SPACING;
+            if s >= len {
+                break;
+            }
+            let slot = first_slot - i;
+            if (slot as f64 * 0.618_034).rem_euclid(1.0) < shown {
+                let p = a + dir * s as f32 + up * 0.25;
+                let tf = Transform::from_translation(p)
+                    .looking_to(dir, up)
+                    .with_scale(Vec3::splat(0.4));
+                gizmos.cube(tf, color);
+            }
+            i += 1;
         }
     }
 }
