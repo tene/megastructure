@@ -249,9 +249,10 @@ fn update(
         ToolMode::Build(kind) => {
             let _ = writeln!(
                 s,
-                "[{}] BUILD {}   click to place   {}",
+                "[{}] BUILD {} ({})   click to place   {}",
                 kind.key(),
                 kind.name(),
+                crate::progress::cost_text(kind),
                 tool.last_action
             );
         }
