@@ -1,8 +1,10 @@
 //! Finding a game on the local network.
 //!
 //! A joining player broadcasts a tiny "anyone hosting?" packet to
-//! [`DISCOVERY_PORT`] on the local network (and on this computer, for
-//! testing with two copies of the game). A host answers with its game port,
+//! [`DISCOVERY_PORT`] on each local network it's on (to each network's own
+//! broadcast address: macOS won't send to 255.255.255.255 without being
+//! told which network), and on this computer, for testing with two copies
+//! of the game. A host answers with its game port,
 //! and the player connects to whichever address the answer came from.
 //!
 //! This is the same idea as mDNS/DNS-SD, minus the service records: one
@@ -56,15 +58,17 @@ pub fn start_search() -> io::Result<Receiver<SocketAddr>> {
     std::thread::Builder::new()
         .name("lan-search".into())
         .spawn(move || {
-            let targets = [
-                SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT)),
-                SocketAddr::from((Ipv4Addr::LOCALHOST, DISCOVERY_PORT)),
-            ];
             let mut buf = [0u8; 64];
+            let mut reported = std::collections::HashSet::new();
             loop {
-                for t in targets {
-                    // A network without broadcast just fails this one.
-                    let _ = socket.send_to(QUERY, t);
+                // Interfaces come and go (wifi joining late), so look again
+                // each round.
+                for t in search_targets() {
+                    if let Err(e) = socket.send_to(QUERY, t)
+                        && reported.insert(t)
+                    {
+                        bevy::log::warn!("LAN search: can't send to {t}: {e}");
+                    }
                 }
                 // Read answers until the timeout, then ask again.
                 while let Ok((n, from)) = socket.recv_from(&mut buf) {
@@ -76,6 +80,34 @@ pub fn start_search() -> io::Result<Receiver<SocketAddr>> {
             }
         })?;
     Ok(rx)
+}
+
+/// Where to ask: each IPv4 network's broadcast address, the all-networks
+/// broadcast address, and this computer.
+fn search_targets() -> Vec<SocketAddr> {
+    let mut ips = vec![Ipv4Addr::LOCALHOST, Ipv4Addr::BROADCAST];
+    if let Ok(ifs) = if_addrs::get_if_addrs() {
+        for i in ifs {
+            if let if_addrs::IfAddr::V4(v4) = i.addr
+                && !v4.ip.is_loopback()
+            {
+                ips.push(
+                    v4.broadcast
+                        .unwrap_or_else(|| directed_broadcast(v4.ip, v4.netmask)),
+                );
+            }
+        }
+    }
+    ips.sort();
+    ips.dedup();
+    ips.into_iter()
+        .map(|ip| SocketAddr::from((ip, DISCOVERY_PORT)))
+        .collect()
+}
+
+/// The broadcast address of the network `ip` is on.
+fn directed_broadcast(ip: Ipv4Addr, mask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) | !u32::from(mask))
 }
 
 fn parse_reply(msg: &[u8], from: SocketAddr) -> Option<SocketAddr> {
@@ -109,5 +141,18 @@ mod tests {
         );
         assert_eq!(parse_reply(b"something else", from), None);
         assert_eq!(parse_reply(b"MEGASTRUCTURE! 1 lots", from), None);
+    }
+
+    #[test]
+    fn broadcast_addresses() {
+        assert_eq!(
+            directed_broadcast(
+                Ipv4Addr::new(192, 168, 86, 28),
+                Ipv4Addr::new(255, 255, 255, 0)
+            ),
+            Ipv4Addr::new(192, 168, 86, 255)
+        );
+        let t = search_targets();
+        assert!(t.contains(&SocketAddr::from((Ipv4Addr::LOCALHOST, DISCOVERY_PORT))));
     }
 }

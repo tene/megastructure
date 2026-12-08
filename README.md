@@ -106,6 +106,10 @@ cargo run --release -- join 192.168.1.20  # join a host directly (port 5000 by d
 cargo run --release -- solo             # no networking
 ```
 
+A compass along the top of the screen shows your heading and where the
+other players and swarm hubs are, with their distance. Markers behind you
+stay pinned to its edge.
+
 The host's game owns the world: it runs the terrain, the machines and the
 factory, and everyone else's game mirrors it. Players move themselves and
 send requests (dig here, build a drill there) that the host carries out.
