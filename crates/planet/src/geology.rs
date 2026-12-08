@@ -174,14 +174,30 @@ impl PlanetSpec {
     /// Places this planet's ore deposits from its seed (replacing any).
     pub fn with_deposits(mut self) -> Self {
         self.deposits = Vec::new();
-        let d = deposits::generate(self.sub_seed(30), self.radius, |dir| self.base_height(dir));
+        let d = deposits::generate(
+            self.sub_seed(30),
+            self.radius,
+            |dir| self.base_height(dir),
+            |dir| self.mare(dir),
+        );
         self.deposits = d;
         self
     }
 
-    /// Rust and frost hints on undug ground in direction `dir`.
+    /// Rust and frost hints, and dark mare ground, on undug ground in
+    /// direction `dir`.
     pub fn surface_hints(&self, dir: DVec3, surface_r: f32) -> SurfaceHints {
-        deposits::surface_hints(&self.deposits, dir.as_vec3(), surface_r)
+        let mut h = deposits::surface_hints(&self.deposits, dir.as_vec3(), surface_r);
+        h.mare = self.mare(dir);
+        h
+    }
+
+    /// How much direction `dir` lies in a mare, 0 to 1: a dark plain where
+    /// titanium-rich basalt flooded up to just under the regolith, as in the
+    /// Moon's maria. Shallow ilmenite is found there.
+    pub fn mare(&self, dir: DVec3) -> f32 {
+        let n = fbm(dir.as_vec3() * (self.radius / 450.0), self.sub_seed(13), 3);
+        smoothstep(0.12, 0.3, n)
     }
 
     fn sub_seed(&self, k: u32) -> u32 {
@@ -246,8 +262,13 @@ impl PlanetSpec {
         let core = self.core_radius;
         let mantle = self.mantle_radius + 25.0 * wobble(10, 300.0);
         let crust = base_height - mantle;
-        let basalt = mantle + crust * (0.45 + 0.1 * wobble(11, 250.0));
         let regolith_depth = 3.5 + 2.5 * wobble(12, 60.0);
+        let deep_basalt = mantle + crust * (0.45 + 0.1 * wobble(11, 250.0));
+        // In a mare the basalt rises to just under the regolith.
+        let mare_basalt = base_height - regolith_depth - 0.5;
+        // Fully raised over most of a mare, sloping down at its edges.
+        let m = (self.mare(dir) / 0.7).min(1.0);
+        let basalt = deep_basalt + (mare_basalt - deep_basalt).max(0.0) * m;
         let anorth = (base_height - regolith_depth).max(basalt + 0.5);
         [core, mantle, basalt, anorth]
     }
@@ -297,6 +318,11 @@ impl PlanetSpec {
     }
 }
 
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn hash01(c: Vec3, seed: u32) -> f32 {
     let mut h = seed
         ^ (c.x as i32 as u32).wrapping_mul(0x8da6_b343)
@@ -311,6 +337,35 @@ fn hash01(c: Vec3, seed: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maria_cover_some_ground_and_bring_basalt_up() {
+        let s = PlanetSpec::starter_moon(1234);
+        let mut rng = 0x1234_5678u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let (mut mare, n) = (0, 4000);
+        for _ in 0..n {
+            let dir = DVec3::new(next(), next(), next()).normalize();
+            if s.mare(dir) > 0.9 {
+                mare += 1;
+                let h = s.base_height(dir);
+                assert_eq!(s.material_at(dir, h - 12.0, h), Material::Basalt);
+            }
+        }
+        let f = mare as f32 / n as f32;
+        assert!((0.08..0.35).contains(&f), "mare fraction {f}");
+        // Shallow ilmenite, reachable by drills and the scanner.
+        assert!(
+            s.deposits
+                .iter()
+                .any(|d| d.kind == OreKind::Ilmenite && d.top_depth < 30.0)
+        );
+    }
 
     #[test]
     fn layers_are_ordered() {

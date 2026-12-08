@@ -43,7 +43,7 @@ pub const MILESTONES: [Milestone; 5] = [
     },
     Milestone {
         name: "Launch rail",
-        blurb: "A mass driver needs iron rails and titanium coils. Smelt ilmenite for titanium.",
+        blurb: "A mass driver needs iron rails and titanium coils. Ilmenite (titanium ore) lies shallow under the dark maria.",
         needs: &[
             Need::Silo(Item::IronIngot, 20_000.0),
             Need::Silo(Item::Titanium, 2_000.0),

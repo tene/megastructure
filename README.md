@@ -105,6 +105,15 @@ pit that is pumping lights up orange.
 
 `MEGA_VIEW=core` starts above a hub whose pit already reaches the core.
 
+## Maria and titanium
+
+Like the Moon, the starter moon has dark **maria**: plains where
+titanium-rich basalt flooded up to just under the regolith. Shallow
+ilmenite (titanium ore) bodies lie there, within reach of drills and the
+scanner. Elsewhere, basalt and its big ilmenite bodies start 150 m or more
+down, where only a swarm pit reaches; belt a hub's hopper to a smelter to
+use what it finds.
+
 ## Goals: from a foundry to a Dyson swarm
 
 ![The sun, ringed by collectors launched from the moon's core](docs/images/dyson.png)
@@ -114,7 +123,8 @@ paid for out of the storage silos as material arrives, or by launching
 core metal, and unlocks something bigger:
 
 1. **Foundry**: 2 t of iron ingots in silos. Unlocks the swarm hub (7).
-2. **Launch rail**: 20 t of iron ingots and 2 t of titanium. Unlocks the
+2. **Launch rail**: 20 t of iron ingots and 2 t of titanium (smelt
+   ilmenite: look for it under the dark maria, see below). Unlocks the
    mass driver (8), which throws up to 100 t/s of core metal from the team
    inventory into orbit around the sun.
 3. **First collectors**: launch 10 kt. Unlocks the launch loop (9), a
