@@ -82,10 +82,12 @@ pub enum Resource {
     Ilmenite,
     WaterIce,
     MantleRock,
+    /// Molten iron-nickel from the core.
+    CoreMetal,
 }
 
 impl Resource {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 7;
     pub const ALL: [Resource; Self::COUNT] = [
         Resource::Regolith,
         Resource::Rock,
@@ -93,6 +95,7 @@ impl Resource {
         Resource::Ilmenite,
         Resource::WaterIce,
         Resource::MantleRock,
+        Resource::CoreMetal,
     ];
 
     pub fn index(self) -> usize {
@@ -107,6 +110,7 @@ impl Resource {
             Resource::Ilmenite => "Ilmenite (Ti)",
             Resource::WaterIce => "Water ice",
             Resource::MantleRock => "Mantle rock",
+            Resource::CoreMetal => "Core metal",
         }
     }
 }

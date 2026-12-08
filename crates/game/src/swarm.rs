@@ -6,6 +6,7 @@
 
 use crate::factory::{FactoryRes, FactoryStats, Machine, MachineKind, Node, Placed, ore_item};
 use crate::net::{GameState, is_authority};
+use crate::player::Inventory;
 use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -57,7 +58,10 @@ pub struct ColonyView {
     /// Everything dug so far, kg.
     pub dug: f64,
     pub doubling: f32,
+    /// Pumping the molten core.
     pub at_core: bool,
+    /// Nothing left to dig or pump.
+    pub done: bool,
     /// Unit vector to the pit centre.
     pub centre: [f32; 3],
     /// The planet excavation this colony digs.
@@ -116,6 +120,7 @@ fn view_of(s: &ColonyState) -> ColonyView {
         dug: c.dug,
         doubling: c.doubling_time() as f32,
         at_core: c.at_core,
+        done: c.done,
         centre: s.centre.as_vec3().into(),
         excavation: s.excavation,
     }
@@ -129,6 +134,7 @@ fn run_colonies(
     mut log: ResMut<TerrainLog>,
     mut factory: ResMut<FactoryRes>,
     mut stats: ResMut<FactoryStats>,
+    mut inventory: ResMut<Inventory>,
     mut edited: MessageWriter<TerrainEdited>,
     mut colonies: Query<(&mut ColonyState, &mut ColonyView, &Node)>,
     mut machines: Query<&mut Placed>,
@@ -144,29 +150,50 @@ fn run_colonies(
         s.timer = STEP_INTERVAL;
         let c = &mut s.colony;
         c.depth = s.top - s.floor;
-        // Widen the pit to fit the robots, in steps worth a terrain edit.
-        let wanted = c.wanted_radius();
-        let widen =
-            wanted >= c.radius * 1.1 || (wanted > c.radius && wanted >= c.params.max_radius);
-        if widen {
-            c.radius = wanted;
-        }
-        // Lower the floor by what the robots have dug since the last step.
-        let area = std::f64::consts::PI * (c.radius as f64 + 0.5 * c.depth as f64 + 5.0).powi(2);
-        let drop = (c.owed.max(0.0) / (area * ROCK_DENSITY)).min(20.0) as f32;
-        if !widen && drop < 0.05 {
+        if c.done {
             continue;
         }
-        let op = TerrainOp::Excavate {
-            id: s.excavation,
-            centre: s.centre.as_vec3().into(),
-            radius: c.radius,
-            floor: s.floor - drop,
+        let r = if c.at_core {
+            // Pump the melt; the pit floor follows it down.
+            if c.owed < 1.0 {
+                continue;
+            }
+            let op = TerrainOp::TapCore {
+                id: s.excavation,
+                kg: c.owed,
+            };
+            edit_terrain(&mut planet, &mut log, &mut edited, op)
+        } else {
+            // Widen the pit to fit the robots, in steps worth a terrain edit.
+            let wanted = c.wanted_radius();
+            let widen =
+                wanted >= c.radius * 1.1 || (wanted > c.radius && wanted >= c.params.max_radius);
+            if widen {
+                c.radius = wanted;
+            }
+            // Lower the floor by what the robots have dug since the last step.
+            let area =
+                std::f64::consts::PI * (c.radius as f64 + 0.5 * c.depth as f64 + 5.0).powi(2);
+            let drop = (c.owed.max(0.0) / (area * ROCK_DENSITY)).min(20.0) as f32;
+            if !widen && drop < 0.05 {
+                continue;
+            }
+            let op = TerrainOp::Excavate {
+                id: s.excavation,
+                centre: s.centre.as_vec3().into(),
+                radius: c.radius,
+                floor: s.floor - drop,
+            };
+            edit_terrain(&mut planet, &mut log, &mut edited, op)
         };
-        let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
         let ore = c.credit(&r.mined);
         for res in Resource::ALL {
             let kg = r.mined.get(res);
+            if res == Resource::CoreMetal {
+                // Molten metal goes straight to the team.
+                inventory.0.add(res, kg);
+                continue;
+            }
             match ore_item(res) {
                 Some(item) => {
                     // A full hopper spills onto the tailings.
@@ -178,7 +205,8 @@ fn run_colonies(
         }
         if let Some((_, e)) = planet.excavations().find(|(id, _)| *id == s.excavation) {
             s.floor = e.floor;
-            c.at_core = e.floor <= planet.spec.core_radius + 0.01;
+            c.at_core = e.floor <= planet.core_radius_now() + 0.01;
+            c.done = c.at_core && planet.core_mass() <= 0.0;
         }
         // Machines in the pit ride the floor down.
         for mut p in &mut machines {
@@ -198,8 +226,14 @@ fn run_colonies(
 /// HUD lines for a colony.
 pub fn describe(v: &ColonyView, s: &mut String) {
     let _ = write!(s, "  {} robots", count(v.robots));
-    if v.at_core {
-        s.push_str(", resting: the pit has reached the molten core\n");
+    if v.done {
+        s.push_str(", resting: the core is drained\n");
+    } else if v.at_core {
+        let _ = writeln!(
+            s,
+            ", pumping the molten core: {}/s of metal",
+            crate::player::format_mass(v.dig_rate)
+        );
     } else if v.working < v.robots {
         let _ = writeln!(s, ", {} digging: the pit is full", count(v.working));
     } else {

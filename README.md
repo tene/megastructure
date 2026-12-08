@@ -79,9 +79,7 @@ and build more robots from it, so the swarm doubles every few tens of
 seconds until the pit is full. Then it widens the pit (up to 240 m across)
 and lowers it terrace by terrace toward the core. The deeper walls give
 more robots room to work. Ore they turn up goes into the hub's hopper for
-your conveyors, and everything they remove comes off the moon's mass. A
-pit stops when it reaches the molten core. Machines inside a pit ride the
-floor down.
+your conveyors, and everything they remove comes off the moon's mass. Machines inside a pit ride the floor down.
 
 ![The same pit later, 235 m down into the basalt](docs/images/swarm-deep.png)
 
@@ -92,6 +90,20 @@ terraced walls), not sample by sample, so it can be any size.
 
 `MEGA_VIEW=swarm` starts above a new hub. `MEGA_TIME_SCALE=10` runs the
 world ten times faster.
+
+## The molten core
+
+![A swarm pit that has reached the core, pumping melt](docs/images/core.png)
+
+When a pit reaches the core (300 m down on the starter moon), the swarm
+switches from digging to pumping. Molten iron and nickel flows straight
+into the team inventory as **core metal**, and the glowing melt at the
+bottom of the pit shrinks as it drains. The pit floor follows it down, so
+a core can be emptied completely; every pit that reaches it drains the
+same core. The HUD shows the core's radius and how much is left, and a
+pit that is pumping lights up orange.
+
+`MEGA_VIEW=core` starts above a hub whose pit already reaches the core.
 
 ## Co-op
 

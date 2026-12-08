@@ -69,6 +69,8 @@ pub enum TerrainOp {
         radius: f32,
         height: f32,
     },
+    /// Pumps molten core out through a swarm's pit.
+    TapCore { id: u32, kg: f64 },
     /// Creates or deepens a swarm's pit.
     Excavate {
         id: u32,
@@ -102,6 +104,7 @@ impl TerrainOp {
                 radius,
                 floor,
             } => planet.excavate(id, Vec3::from(centre).as_dvec3(), radius, floor),
+            TerrainOp::TapCore { id, kg } => planet.tap_core(id, kg),
         }
     }
 }

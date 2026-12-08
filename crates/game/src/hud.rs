@@ -244,6 +244,14 @@ fn update(
             }
         );
     }
+    if planet.core_mass() < planet.initial_core_mass() || colonies.iter().any(|c| c.at_core) {
+        let _ = writeln!(
+            s,
+            "MOLTEN CORE  radius {:.0} m, {:.1}% left",
+            planet.core_radius_now(),
+            planet.core_mass() / planet.initial_core_mass() * 100.0
+        );
+    }
     s.push_str("\nTEAM INVENTORY\n");
     let team = team.single().cloned().unwrap_or_default();
     if team.tailings > 0.5 {

@@ -9,14 +9,15 @@
 //! - `MEGA_VIEW`: `walk` (default), `rim` (a pre-dug pit, seen from above)
 //!   `orbit` (the whole moon), `prospect` (scanner out, above rust-stained
 //!   ground over a shallow iron deposit) or `factory` (a drill on that
-//!   deposit feeding a smelter and a silo), or `swarm` (above a new swarm
-//!   hub).
+//!   deposit feeding a smelter and a silo), `swarm` (above a new swarm
+//!   hub) or `core` (over a swarm pit that has reached the molten core).
 //! - `MEGA_TOOL`: `scan` to start with the scanner out.
 //! - `MEGA_TIME_SCALE`: run the world this many times faster.
 //! - `MEGA_SCREENSHOT`: save a screenshot to this path after the world has
 //!   loaded, then quit.
 
 mod compass;
+mod core;
 mod factory;
 mod hud;
 mod net;
@@ -66,6 +67,7 @@ fn main() -> AppExit {
             swarm::SwarmPlugin,
             hud::HudPlugin,
             compass::CompassPlugin,
+            core::CorePlugin,
         ))
         .add_systems(Startup, spawn_sun)
         .add_systems(
@@ -117,7 +119,7 @@ fn setup(
 ) {
     let joined = *role == Role::Client;
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
-    if joined && !matches!(view.as_str(), "factory" | "swarm") {
+    if joined && !matches!(view.as_str(), "factory" | "swarm" | "core") {
         // Near the host's start, a few metres apart from everyone else.
         let up = SPAWN_DIR.normalize();
         let side = up.any_orthonormal_vector();
@@ -133,6 +135,20 @@ fn setup(
         });
     }
     match view.as_str() {
+        "core" => {
+            // High over the pit, looking down at the melt.
+            let hub = SPAWN_DIR.normalize();
+            let side = hub.any_orthonormal_vector();
+            let dir = (hub + side * (120.0 / planet.spec.radius)).normalize();
+            spawn_player(&mut commands, &planet, dir, true, 150.0, -1.2);
+            commands.queue(move |world: &mut World| {
+                let mut q = world.query::<&mut Player>();
+                if let Ok(mut p) = q.single_mut(world) {
+                    let up = p.up();
+                    p.forward = (hub - up * hub.dot(up)).normalize();
+                }
+            });
+        }
         "swarm" => {
             // Up and off to one side of the hub at the spawn point.
             let hub = SPAWN_DIR.normalize();
@@ -250,7 +266,7 @@ fn demo_factory(
     mut fac: ResMut<factory::FactoryRes>,
 ) {
     let view = std::env::var("MEGA_VIEW").unwrap_or_default();
-    if view == "swarm" {
+    if view == "swarm" || view == "core" {
         let dir = SPAWN_DIR.normalize();
         factory::spawn_machine(
             &mut commands,
@@ -259,6 +275,29 @@ fn demo_factory(
             factory::MachineKind::Hub,
             dir * planet.spec.radius,
         );
+        if view == "core" {
+            // A pit already down to the melt (the first hub's excavation
+            // is number 0).
+            let op = TerrainOp::Excavate {
+                id: 0,
+                centre: dir.into(),
+                radius: 60.0,
+                floor: 0.0,
+            };
+            commands.queue(move |world: &mut World| {
+                world.resource_scope(|world, mut planet: Mut<PlanetRes>| {
+                    world.resource_scope(|world, mut log: Mut<TerrainLog>| {
+                        let mut edited = world.resource_mut::<Messages<TerrainEdited>>();
+                        let r = op.apply(&mut planet);
+                        log.ops.push(op);
+                        edited.write(TerrainEdited {
+                            dir: r.affected_dir,
+                            angle: r.affected_angle,
+                        });
+                    });
+                });
+            });
+        }
         return;
     }
     if view != "factory" {
