@@ -355,11 +355,24 @@ impl Planet {
     /// layer's stable slope (steep in rock, gentle in regolith). Never digs
     /// into the molten core.
     pub fn dig(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
+        let c_dir = centre.as_dvec3().normalize();
+        let floor_r = (centre.length() - depth).max(self.spec.core_radius + 0.01);
+        let profile = WallProfile::new(&self.spec, c_dir, floor_r);
+        self.dig_with(centre, radius, profile)
+    }
+
+    /// Dig a narrow, cased shaft: like [`Planet::dig`] but with near-vertical
+    /// walls whatever the rock, as a drill rig does.
+    pub fn dig_shaft(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
+        let floor_r = (centre.length() - depth).max(self.spec.core_radius + 0.01);
+        let profile = WallProfile::fixed(floor_r, SHAFT_WALL_SLOPE);
+        self.dig_with(centre, radius, profile)
+    }
+
+    fn dig_with(&mut self, centre: Vec3, radius: f32, profile: WallProfile) -> EditResult {
         let n = self.n();
         let c_dir = centre.as_dvec3().normalize();
         let c_r = centre.length();
-        let floor_r = (c_r - depth).max(self.spec.core_radius + 0.01);
-        let profile = WallProfile::new(&self.spec, c_dir, floor_r);
         // Assume nearby ground rises at most a little above the centre; higher
         // ground beyond this reach is left for a later dig.
         let reach = radius + profile.run_to(c_r + self.spec.relief * 0.5 + 5.0);
@@ -519,7 +532,24 @@ impl Band {
     }
 }
 
+/// Wall slope of a cased drill shaft (rise over run).
+const SHAFT_WALL_SLOPE: f32 = 8.0;
+
 impl WallProfile {
+    /// One plain slope from the floor up, whatever the layers.
+    fn fixed(floor: f32, slope: f32) -> Self {
+        Self {
+            floor,
+            bands: vec![Band {
+                bottom: floor,
+                top: f32::INFINITY,
+                slope,
+                bench_h: 1.0,
+                bench_w: 0.0,
+            }],
+        }
+    }
+
     fn new(spec: &PlanetSpec, dir: DVec3, floor: f32) -> Self {
         let base = spec.base_height(dir);
         let [_core, mantle, basalt, anorth] = spec.layer_tops(dir, base);
@@ -847,6 +877,18 @@ mod tests {
             far.get(OreKind::Iron)
                 .is_none_or(|h| h.point.distance(d.centre) > d.radius)
         );
+    }
+
+    #[test]
+    fn shafts_are_narrow() {
+        let mut p = moon();
+        let c = surface_point(&p, Vec3::new(0.7, -0.2, 0.3));
+        let pit = p.dig(c, 2.0, 10.0).mined.total();
+        let c2 = surface_point(&p, Vec3::new(-0.7, -0.2, 0.3));
+        let shaft = p.dig_shaft(c2, 2.0, 10.0).mined.total();
+        assert!(shaft < pit * 0.5, "shaft {shaft} pit {pit}");
+        let floor = p.height_at_dir(c2.as_dvec3());
+        assert!((c2.length() - floor - 10.0).abs() < 0.1);
     }
 
     #[test]

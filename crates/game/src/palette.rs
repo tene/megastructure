@@ -42,8 +42,19 @@ pub fn surface_color(s: &SurfaceInfo) -> [f32; 4] {
     let t = (frac * 2.2).min(0.85);
     let c = base
         .mix(&ore_color.to_linear(), t)
-        .mix(&RUST.to_linear(), s.hints.rust * 0.7)
+        .mix(&RUST.to_linear(), s.hints.rust * 0.5)
         .mix(&FROST.to_linear(), s.hints.frost * 0.8);
     let shade = 1.0 + 0.22 * s.grain;
     [c.red * shade, c.green * shade, c.blue * shade, 1.0]
+}
+
+pub fn item_color(item: flow::Item) -> Color {
+    match item {
+        flow::Item::IronOre => IRON,
+        flow::Item::Ilmenite => ILMENITE,
+        flow::Item::WaterIce => ICE,
+        flow::Item::IronIngot => Color::srgb(0.72, 0.74, 0.78),
+        flow::Item::Titanium => Color::srgb(0.85, 0.88, 0.95),
+        flow::Item::Water => Color::srgb(0.25, 0.55, 0.95),
+    }
 }

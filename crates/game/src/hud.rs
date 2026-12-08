@@ -46,6 +46,7 @@ fn setup(mut commands: Commands) {
     ));
 }
 
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn update(
     planet: Res<PlanetRes>,
     players: Query<&Player>,
@@ -53,6 +54,8 @@ fn update(
     inventory: Res<Inventory>,
     mut text: Query<&mut Text, With<HudText>>,
     diagnostics: Res<DiagnosticsStore>,
+    hover: Res<crate::factory::HoverInfo>,
+    stats: Res<crate::factory::FactoryStats>,
 ) {
     let (Ok(p), Ok(mut text)) = (players.single(), text.single_mut()) else {
         return;
@@ -182,8 +185,30 @@ fn update(
                 None => s.push_str("  Point at the ground to scan beneath it\n"),
             }
         }
+        ToolMode::Build(kind) => {
+            let _ = writeln!(
+                s,
+                "[3-5] BUILD {}   click to place   {}",
+                kind.name(),
+                tool.last_action
+            );
+        }
+        ToolMode::Link => {
+            let step = if tool.link_from.is_some() {
+                "click the destination"
+            } else {
+                "click the source machine"
+            };
+            let _ = writeln!(s, "[6] CONVEYOR   {step}   {}", tool.last_action);
+        }
+    }
+    if !hover.0.is_empty() {
+        s.push_str(&hover.0);
     }
     s.push_str("\nINVENTORY\n");
+    if stats.tailings > 0.5 {
+        let _ = writeln!(s, "  Drill tailings  {}", format_mass(stats.tailings));
+    }
     for res in Resource::ALL {
         let kg = inventory.0.get(res);
         if kg > 0.5 {
@@ -192,7 +217,8 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig tool: LMB dig, RMB dump, wheel or [ ] size.  2 scanner.  F fly (Space/Ctrl up/down)",
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  X remove
+F fly (Space/Ctrl up/down)",
     );
     text.0 = s;
 }

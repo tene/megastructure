@@ -55,6 +55,9 @@ pub struct Inventory(pub Yield);
 pub enum ToolMode {
     Dig,
     Scan,
+    Build(crate::factory::MachineKind),
+    /// Placing conveyors between machines.
+    Link,
 }
 
 #[derive(Resource)]
@@ -65,7 +68,11 @@ pub struct Tool {
     /// Strongest ore anomaly nearby, while scanning.
     pub anomaly: Option<planet::Anomaly>,
     pub radius: f32,
-    cooldown: f32,
+    pub cooldown: f32,
+    /// Machine under the cursor, if any.
+    pub hover_machine: Option<Entity>,
+    /// First machine picked for a new conveyor.
+    pub link_from: Option<Entity>,
     /// Where the tool is pointing, if at the ground.
     pub target: Option<Vec3>,
     pub target_material: Option<Material>,
@@ -81,6 +88,8 @@ impl Default for Tool {
             anomaly: None,
             radius: 3.0,
             cooldown: 0.0,
+            hover_machine: None,
+            link_from: None,
             target: None,
             target_material: None,
             last_action: String::new(),
@@ -215,6 +224,22 @@ fn adjust_tool(
     }
     if keys.just_pressed(KeyCode::Digit2) {
         tool.mode = ToolMode::Scan;
+    }
+    use crate::factory::MachineKind;
+    for (key, kind) in [
+        (KeyCode::Digit3, MachineKind::Drill),
+        (KeyCode::Digit4, MachineKind::Smelter),
+        (KeyCode::Digit5, MachineKind::Storage),
+    ] {
+        if keys.just_pressed(key) {
+            tool.mode = ToolMode::Build(kind);
+        }
+    }
+    if keys.just_pressed(KeyCode::Digit6) {
+        tool.mode = ToolMode::Link;
+    }
+    if !matches!(tool.mode, ToolMode::Link) {
+        tool.link_from = None;
     }
     if steps != 0 {
         tool.radius = (tool.radius * 1.25f32.powi(steps)).clamp(0.5, 80.0);
