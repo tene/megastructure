@@ -21,6 +21,7 @@ use crate::player::{Inventory, Player, Tool};
 use crate::progress::Progress;
 use crate::swarm::{ColonyState, NextExcavation, view_of};
 use crate::terrain::{BodyId, OnBody, PlanetRes, STARTER, TerrainEdited, TerrainLog, TerrainOp};
+use crate::travel::AutoLaunch;
 use bevy::app::AppExit;
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -140,6 +141,9 @@ pub struct SavedMachine {
     /// A drill's direction and where it was built.
     pub drill: Option<([f32; 3], f32)>,
     pub colony: Option<SavedColony>,
+    /// A launch pad that ships on its own: shipments sent and the last load.
+    #[serde(default)]
+    pub auto: Option<(u32, f64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -273,6 +277,7 @@ type MachineRow<'a> = (
     Option<&'a Drill>,
     Option<&'a ColonyState>,
     Option<&'a OnBody>,
+    Option<&'a AutoLaunch>,
 );
 
 #[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
@@ -339,7 +344,7 @@ fn snapshot(
 ) -> SaveFile {
     let mut index = std::collections::HashMap::new();
     let mut saved = Vec::new();
-    for (e, m, placed, node, drill, colony, body) in machines {
+    for (e, m, placed, node, drill, colony, body, auto) in machines {
         let n = factory.node(node.0);
         index.insert(e, saved.len());
         saved.push(SavedMachine {
@@ -353,6 +358,7 @@ fn snapshot(
                 _ => None,
             }),
             drill: drill.map(|d| (d.dir.into(), d.built_at)),
+            auto: auto.map(|a| (a.sent, a.last)),
             colony: colony.map(|s| SavedColony {
                 robots: s.colony.robots,
                 iron: s.colony.iron,
@@ -530,6 +536,9 @@ fn load(
                 .entity(e)
                 .insert(Drill::restored(Vec3::from(dir), built_at));
         }
+        if let Some((sent, last)) = m.auto {
+            commands.entity(e).insert(AutoLaunch { sent, last });
+        }
         if let Some(c) = &m.colony {
             let upgrades = Upgrades {
                 level: c.levels,
@@ -620,6 +629,7 @@ mod tests {
                 recipe: Some(1),
                 drill: None,
                 colony: None,
+                auto: Some((3, 8_000.0)),
             }],
             conveyors: vec![(0, 0)],
             player: None,

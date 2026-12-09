@@ -27,6 +27,9 @@ pub const CONVEYOR_CAPACITY: f64 = 600.0;
 /// What a launch pad's ship can be loaded with, kg: water for propellant
 /// and anything else as cargo. It unloads into a buffer as big.
 pub const PAD_HOLD: f64 = 10_000.0;
+/// Room a pad keeps for water, so cargo can't crowd out the propellant to
+/// fly it: enough for a full load in a launch window.
+pub const PAD_WATER: f64 = 1_500.0;
 /// A drill digs one step this often, seconds.
 const DRILL_INTERVAL: f32 = 1.0;
 const DRILL_RADIUS: f32 = 2.0;
@@ -385,7 +388,13 @@ pub fn spawn_machine(
             factory.depot(&[Item::IronIngot, Item::Titanium], HUB_INPUT, HUB_HOPPER)
         }
         // Anything in, to fly; what arrives comes out.
-        MachineKind::Pad => factory.depot(&Item::ALL, PAD_HOLD, PAD_HOLD),
+        MachineKind::Pad => {
+            let n = factory.depot(&Item::ALL, PAD_HOLD, PAD_HOLD);
+            if let Some(node) = factory.node_mut(n) {
+                node.reserve = Some((Item::Water, PAD_WATER));
+            }
+            n
+        }
         // Launchers draw core metal from the team inventory, not belts.
         MachineKind::Driver | MachineKind::Loop | MachineKind::Solar | MachineKind::Battery => {
             factory.storage(0.0)
@@ -850,6 +859,7 @@ fn publish_status(
         &Node,
         Option<&Drill>,
         &OnBody,
+        Option<&crate::travel::AutoLaunch>,
         &mut MachineStatus,
     )>,
     mut conveyors: Query<(&ConveyorEdge, &mut ConveyorFlow)>,
@@ -878,7 +888,7 @@ fn publish_status(
     let suns: Vec<crate::sky::Sun> = (0..crate::terrain::BODY_COUNT)
         .map(|b| crate::sky::Sun::at(sun.t, b))
         .collect();
-    for (m, placed, node, drill, body, mut status) in &mut machines {
+    for (m, placed, node, drill, body, auto, mut status) in &mut machines {
         let mut s = String::new();
         machine_status(
             &mut s,
@@ -890,6 +900,7 @@ fn publish_status(
             &planet,
             body.0,
             &factory,
+            auto,
         );
         if status.0 != s {
             status.0 = s;
@@ -908,6 +919,7 @@ fn machine_status(
     planets: &PlanetRes,
     body: BodyId,
     factory: &Factory,
+    auto: Option<&crate::travel::AutoLaunch>,
 ) {
     let Some(node) = factory.node(id) else {
         return;
@@ -915,7 +927,7 @@ fn machine_status(
     let planet = planets.body(body);
     match kind {
         MachineKind::Pad => {
-            crate::travel::describe(planets, sun.t, body, &node.input, &node.output, s);
+            crate::travel::describe(planets, sun.t, body, &node.input, &node.output, auto, s);
             return;
         }
         MachineKind::Hub => {
@@ -1225,11 +1237,27 @@ fn on_recipe(
     req: On<FromClient<RecipeRequest>>,
     mut commands: Commands,
     mut factory: ResMut<FactoryRes>,
-    machines: Query<(&Machine, &Node)>,
+    machines: Query<(&Machine, &Node, Has<crate::travel::AutoLaunch>)>,
 ) {
-    let Ok((m, node)) = machines.get(req.machine) else {
+    let Ok((m, node, auto)) = machines.get(req.machine) else {
         return;
     };
+    // R on a pad switches automatic launches.
+    if m.kind == MachineKind::Pad {
+        let text = if auto {
+            commands
+                .entity(req.machine)
+                .remove::<crate::travel::AutoLaunch>();
+            "Launch pad: manual"
+        } else {
+            commands
+                .entity(req.machine)
+                .insert(crate::travel::AutoLaunch::default());
+            "Launch pad: ships its load when full and a launch window is open"
+        };
+        net::reply(&mut commands, req.client_id, text.to_string());
+        return;
+    }
     let Some(flow::NodeKind::Converter { recipes, selected }) =
         factory.node(node.0).map(|n| n.kind.clone())
     else {

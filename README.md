@@ -257,6 +257,14 @@ it, belt the titanium and some melted ice into the pad, press C, and belt
 it from the starter moon's pad into the assembler. A pad won't take a new
 shipment until its last one has been belted away.
 
+Press **R** at a pad to make it **automatic**: it then sends its load on
+its own once it's full and a launch window is open (about an hour and a
+half in every five), so belts in and belts out make a standing cargo route.
+The pad says what it's waiting for: filling up, the window, or more water.
+Every pad keeps 1.5 t of its room for water, enough to fly a full load in
+any window, so cargo can't crowd out the propellant. `MEGA_TEST=auto`
+puts a full automatic pad in front of you.
+
 ## Goals: from a foundry to a Dyson swarm
 
 ![The sun, ringed by collectors launched from the moon's core](docs/images/dyson.png)
