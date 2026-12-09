@@ -890,11 +890,19 @@ fn machine_status(
             return;
         }
         MachineKind::Solar => {
-            let out = crate::power::solar_output(pos, sun.dir);
+            let out = crate::power::solar_output(pos, sun.dir) * sun.light as f64;
+            let up = crate::power::solar_output(pos, sun.dir) > 0.0;
             let height = pos.normalize().dot(sun.dir).asin().to_degrees();
             let hour = sun.local_hour(pos.normalize());
             let clock = format!("{:02}:{:02}", hour as u32, (hour.fract() * 60.0) as u32);
-            if out > 0.0 {
+            if up && sun.light < 1.0 {
+                let _ = writeln!(
+                    s,
+                    "  Making {}: the giant is hiding {:.0}% of the sun (eclipse)",
+                    crate::power::format_watts(out),
+                    (1.0 - sun.light) * 100.0
+                );
+            } else if up {
                 let _ = writeln!(
                     s,
                     "  Making {}: the sun is {height:.0} degrees up (local time {clock})",

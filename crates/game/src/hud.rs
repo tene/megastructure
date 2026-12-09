@@ -166,13 +166,22 @@ fn update(
     let height = p.up().dot(sun.dir).asin().to_degrees();
     let _ = writeln!(
         s,
-        "Local time {:02}:{:02}   sun {}",
+        "Local time {:02}:{:02}   {}   sun {}{}",
         hour as u32,
         (hour.fract() * 60.0) as u32,
+        crate::sky::season(sun.t, p.up()),
         if height > 0.0 {
             format!("{height:.0} degrees up")
         } else {
             "down".to_string()
+        },
+        if sun.light < 1.0 {
+            format!(
+                "   ECLIPSE: the giant hides {:.0}% of the sun",
+                (1.0 - sun.light) * 100.0
+            )
+        } else {
+            String::new()
         }
     );
     match (tool.target, tool.target_material) {

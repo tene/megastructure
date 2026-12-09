@@ -117,10 +117,27 @@ follow the sun. To make panels:
 
 ![Late afternoon: long shadows, batteries charging](docs/images/day.png)
 
-The moon spins once every 24 minutes, on an axis tilted about 20 degrees,
-so the sun rises and sets and the whole sky (with the Dyson swarm) turns
-overhead. The HUD shows the local time and how high the sun is. The host
-keeps the clock and shares it with everyone in co-op.
+The sky runs on real orbits (Kepler ellipses, scaled to toy planets):
+
+- **The star**, 330 km across, with **a gas giant** 24 km across going
+  round it 5,000 km out, once every 8 hours. That's the year.
+- **Our moon** goes round the giant every 3 hours, 80 km out, on an orbit
+  tilted a few degrees.
+- **The moon spins** on its own, once every 24 minutes against the stars,
+  on an axis tilted about 20 degrees. Spin and orbit are independent: the
+  day (sunrise to sunrise, about 25 minutes) follows from them, since the
+  moon also moves round the star as it turns.
+
+So the sun rises and sets and the whole sky (with the giant and the Dyson
+swarm) turns overhead; the seasons change over the year, with long polar
+days in summer; and the giant shows phases as the moon goes round it.
+Once a month, at roughly the same point in its orbit, the moon passes
+behind the giant and **the sun is eclipsed** for a few minutes: the light
+fades and solar arrays stop, so batteries matter even at noon. The HUD
+shows the local time, the season, how high the sun is, and any eclipse.
+The host keeps the clock and shares it with everyone in co-op.
+
+![The giant sliding in front of the sun at sunset](docs/images/eclipse.png)
 
 **Battery banks** (key B, 500 kg of frames and 1 t of iron ingots) are
 iron-air batteries, like the real ones built for grid storage: each holds
@@ -130,11 +147,9 @@ and how long they'll last.
 
 ![Just before dawn](docs/images/night.png)
 
-`MEGA_CLOCK=seconds` starts at another time of day (0 is midnight at the
-spawn point's longitude, roughly).
-
-Real orbits (the moon round a planet, the planet round the star) will come
-with the solar system; the day length will then follow from them.
+`MEGA_CLOCK=seconds` starts at another time (a new game starts at 0, a
+midsummer morning at the spawn point; `MEGA_CLOCK=6845 MEGA_VIEW=dyson`
+shows the first total eclipse).
 
 ## Robot swarms
 
@@ -315,6 +330,8 @@ them a moment after loading, which exercises the request path.
   than with material moved.
 - `crates/swarm`: self-replicating mining colonies as an aggregate model.
   Plain Rust on top of `planet`.
+- `crates/orbit`: Kepler orbits, spinning bodies, eclipses and the length
+  of a day. Plain Rust on glam.
 - `crates/game`: the Bevy app. Thin systems around the kernel: tile streaming,
   first-person movement on a sphere, the dig tool, machines, co-op (`net.rs`,
   with LAN discovery in `net/discovery.rs`) and the HUD.

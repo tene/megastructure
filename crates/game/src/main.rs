@@ -133,7 +133,7 @@ fn spawn_sun(mut commands: Commands, mut time: ResMut<Time<Virtual>>) {
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::default().looking_to(-sky::SUN_DIR, Vec3::Y),
+        Transform::default().looking_to(-sky::sun_dir_at(0.0), Vec3::Y),
     ));
 }
 
@@ -198,7 +198,7 @@ fn setup(
         "dyson" => {
             // Where the sun is low in the sky, looking at it and the swarm
             // around it over the horizon.
-            let sun = sky::SUN_DIR.normalize();
+            let sun = sky::Sun::starting().dir;
             let side = sun.cross(SPAWN_DIR).normalize();
             let dir = (sun * 0.2 + side.cross(sun) * 0.98).normalize();
             spawn_player(&mut commands, &planet, dir, true, 30.0, 0.0);
@@ -206,7 +206,7 @@ fn setup(
                 let mut q = world.query::<&mut Player>();
                 if let Ok(mut p) = q.single_mut(world) {
                     let up = p.up();
-                    let sun = sky::SUN_DIR.normalize();
+                    let sun = sky::Sun::starting().dir;
                     p.forward = (sun - up * sun.dot(up)).normalize();
                     p.pitch = sun.dot(up).asin() - 0.2;
                 }
