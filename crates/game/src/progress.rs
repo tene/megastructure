@@ -52,9 +52,9 @@ pub const MILESTONES: [Milestone; 5] = [
     },
     Milestone {
         name: "First collectors",
-        blurb: "Let a swarm reach the core, then launch its metal into orbit around the sun.",
+        blurb: "Let a swarm reach the core, then launch its metal into orbit around the sun. The collectors beam power home to receivers (G).",
         needs: &[Need::Launched(10.0e6)],
-        unlocks: &[MachineKind::Loop],
+        unlocks: &[MachineKind::Loop, MachineKind::Receiver],
     },
     Milestone {
         name: "Swarm ring",
@@ -79,6 +79,7 @@ pub fn build_cost(kind: MachineKind) -> &'static [(Item, f64)] {
         MachineKind::Solar => &[(Item::SolarPanel, 1_000.0)],
         MachineKind::Battery => &[(Item::Frame, 500.0), (Item::IronIngot, 1_000.0)],
         MachineKind::Pad => &[(Item::Frame, 3_000.0), (Item::IronIngot, 1_000.0)],
+        MachineKind::Receiver => &[(Item::Frame, 4_000.0), (Item::Silicon, 2_000.0)],
         MachineKind::Drill
         | MachineKind::Smelter
         | MachineKind::Assembler

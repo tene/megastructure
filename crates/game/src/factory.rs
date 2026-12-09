@@ -127,6 +127,8 @@ pub enum MachineKind {
     /// A rocket pad: belt water in for propellant, then fly to the other
     /// moon.
     Pad,
+    /// A rectenna: takes power beamed down from the Dyson swarm.
+    Receiver,
 }
 
 impl MachineKind {
@@ -142,6 +144,7 @@ impl MachineKind {
             MachineKind::Solar => "Solar array",
             MachineKind::Battery => "Battery bank",
             MachineKind::Pad => "Launch pad",
+            MachineKind::Receiver => "Power receiver",
         }
     }
 
@@ -158,6 +161,7 @@ impl MachineKind {
             MachineKind::Solar => 'P',
             MachineKind::Battery => 'B',
             MachineKind::Pad => 'L',
+            MachineKind::Receiver => 'G',
         }
     }
 }
@@ -396,9 +400,11 @@ pub fn spawn_machine(
             n
         }
         // Launchers draw core metal from the team inventory, not belts.
-        MachineKind::Driver | MachineKind::Loop | MachineKind::Solar | MachineKind::Battery => {
-            factory.storage(0.0)
-        }
+        MachineKind::Driver
+        | MachineKind::Loop
+        | MachineKind::Solar
+        | MachineKind::Battery
+        | MachineKind::Receiver => factory.storage(0.0),
     };
     let mut e = commands.spawn((
         Machine { kind },
@@ -639,6 +645,53 @@ fn dress_machines(
                     }
                 });
             }
+            MachineKind::Receiver => {
+                // A rectenna: a wide, low mesh of antennas on short legs,
+                // with a beacon mast in the middle for the swarm to aim at.
+                e.with_children(|c| {
+                    c.spawn(part(
+                        &assets.cylinder,
+                        4,
+                        Vec3::new(0.0, 0.9, 0.0),
+                        Vec3::new(14.0, 0.12, 14.0),
+                    ));
+                    for ring in [3.0f32, 5.5] {
+                        c.spawn(part(
+                            &assets.cylinder,
+                            3,
+                            Vec3::new(0.0, 1.0, 0.0),
+                            Vec3::new(ring * 2.0, 0.08, ring * 2.0),
+                        ));
+                        c.spawn(part(
+                            &assets.cylinder,
+                            4,
+                            Vec3::new(0.0, 1.03, 0.0),
+                            Vec3::new(ring * 2.0 - 0.6, 0.08, ring * 2.0 - 0.6),
+                        ));
+                    }
+                    for k in 0..6 {
+                        let a = k as f32 * std::f32::consts::TAU / 6.0;
+                        c.spawn(part(
+                            &assets.cube,
+                            3,
+                            Vec3::new(a.cos() * 6.0, 0.45, a.sin() * 6.0),
+                            Vec3::new(0.3, 0.9, 0.3),
+                        ));
+                    }
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(0.0, 2.5, 0.0),
+                        Vec3::new(0.3, 3.2, 0.3),
+                    ));
+                    c.spawn(part(
+                        &assets.cube,
+                        5,
+                        Vec3::new(0.0, 4.2, 0.0),
+                        Vec3::new(0.6, 0.6, 0.6),
+                    ));
+                });
+            }
             MachineKind::Solar => {
                 // A wide panel on a mast; `track_sun` turns it.
                 e.with_children(|c| {
@@ -864,6 +917,7 @@ fn publish_status(
     )>,
     mut conveyors: Query<(&ConveyorEdge, &mut ConveyorFlow)>,
     sun: Res<crate::sky::Sun>,
+    beam: Res<crate::power::Beam>,
 ) {
     *tick += 1;
     for (edge, mut flow) in &mut conveyors {
@@ -901,6 +955,7 @@ fn publish_status(
             body.0,
             &factory,
             auto,
+            &beam,
         );
         if status.0 != s {
             status.0 = s;
@@ -920,6 +975,7 @@ fn machine_status(
     body: BodyId,
     factory: &Factory,
     auto: Option<&crate::travel::AutoLaunch>,
+    beam: &crate::power::Beam,
 ) {
     let Some(node) = factory.node(id) else {
         return;
@@ -1003,6 +1059,37 @@ fn machine_status(
                 crate::power::BATTERY_CAPACITY / 1e9,
                 crate::power::format_watts(crate::power::BATTERY_RATE)
             );
+            return;
+        }
+        MachineKind::Receiver => {
+            let seen = crate::power::beam_visibility(pos, sun);
+            let out = beam.output(seen);
+            let fmt = crate::power::format_watts;
+            if beam.available <= 0.0 {
+                s.push_str("  No collectors in orbit yet: launch core metal to build the swarm\n");
+            } else if seen <= 0.0 {
+                s.push_str("  The swarm is below the horizon: the beam comes back at sunrise\n");
+            } else {
+                let _ = writeln!(
+                    s,
+                    "  Receiving {} of up to {}{}",
+                    fmt(out),
+                    fmt(crate::power::RECEIVER_MAX),
+                    if sun.light < 1.0 && sun.eclipser().is_some() {
+                        format!(" ({} is in the way)", sun.eclipser().unwrap_or("something"))
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+            if beam.available > 0.0 {
+                let _ = writeln!(
+                    s,
+                    "  The swarm beams {} in all; receivers that can see it want {}",
+                    fmt(beam.available),
+                    fmt(beam.wanted)
+                );
+            }
             return;
         }
         MachineKind::Solar => {
