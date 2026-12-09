@@ -70,6 +70,7 @@ impl Plugin for FactoryPlugin {
                     (hover, build_input, draw_previews).run_if(playing),
                     draw_conveyor_flow,
                     draw_launches,
+                    track_sun,
                 )
                     .chain(),
             );
@@ -111,6 +112,8 @@ pub enum MachineKind {
     Loop,
     /// Makes power while the sun is up.
     Solar,
+    /// Iron-air batteries: store power by day for the night.
+    Battery,
 }
 
 impl MachineKind {
@@ -124,6 +127,7 @@ impl MachineKind {
             MachineKind::Driver => "Mass driver",
             MachineKind::Loop => "Launch loop",
             MachineKind::Solar => "Solar array",
+            MachineKind::Battery => "Battery bank",
         }
     }
 
@@ -138,6 +142,7 @@ impl MachineKind {
             MachineKind::Driver => '8',
             MachineKind::Loop => '9',
             MachineKind::Solar => 'P',
+            MachineKind::Battery => 'B',
         }
     }
 }
@@ -351,7 +356,9 @@ pub fn spawn_machine(
             factory.depot(&[Item::IronIngot, Item::Titanium], HUB_INPUT, HUB_HOPPER)
         }
         // Launchers draw core metal from the team inventory, not belts.
-        MachineKind::Driver | MachineKind::Loop | MachineKind::Solar => factory.storage(0.0),
+        MachineKind::Driver | MachineKind::Loop | MachineKind::Solar | MachineKind::Battery => {
+            factory.storage(0.0)
+        }
     };
     let mut e = commands.spawn((
         Machine { kind },
@@ -507,11 +514,29 @@ fn dress_machines(
                     ));
                 });
             }
+            MachineKind::Battery => {
+                e.with_children(|c| {
+                    // Two rows of cells on a plinth.
+                    c.spawn(part(
+                        &assets.cube,
+                        3,
+                        Vec3::new(0.0, 0.2, 0.0),
+                        Vec3::new(5.0, 0.4, 3.6),
+                    ));
+                    for x in [-1.6, 0.0, 1.6] {
+                        for z in [-0.85, 0.85] {
+                            c.spawn(part(
+                                &assets.cube,
+                                2,
+                                Vec3::new(x, 1.2, z),
+                                Vec3::new(1.2, 1.6, 1.3),
+                            ));
+                        }
+                    }
+                });
+            }
             MachineKind::Solar => {
-                // A wide panel on a mast, turned to face the sun.
-                let frame = surface_frame(placed.pos());
-                let sun = frame.rotation.inverse() * crate::sky::SUN_DIR.normalize();
-                let sun = (sun + Vec3::Y * 0.2).normalize();
+                // A wide panel on a mast; `track_sun` turns it.
                 e.with_children(|c| {
                     c.spawn(part(
                         &assets.cube,
@@ -519,14 +544,13 @@ fn dress_machines(
                         Vec3::new(0.0, 1.4, 0.0),
                         Vec3::new(0.35, 2.8, 0.35),
                     ));
-                    let mut panel = part(
+                    let panel = part(
                         &assets.cube,
                         7,
                         Vec3::new(0.0, 3.0, 0.0),
                         Vec3::new(6.0, 0.15, 4.0),
                     );
-                    panel.2.rotation = Quat::from_rotation_arc(Vec3::Y, sun);
-                    c.spawn(panel);
+                    c.spawn((panel, SolarPanel));
                 });
             }
             MachineKind::Driver | MachineKind::Loop => {
@@ -722,6 +746,7 @@ fn publish_status(
     factory: Res<FactoryRes>,
     mut machines: Query<(&Machine, &Placed, &Node, Option<&Drill>, &mut MachineStatus)>,
     mut conveyors: Query<(&ConveyorEdge, &mut ConveyorFlow)>,
+    sun: Res<crate::sky::Sun>,
 ) {
     *tick += 1;
     for (edge, mut flow) in &mut conveyors {
@@ -749,6 +774,7 @@ fn publish_status(
             &mut s,
             m.kind,
             placed.pos(),
+            &sun,
             node.0,
             drill,
             &planet,
@@ -760,10 +786,12 @@ fn publish_status(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn machine_status(
     s: &mut String,
     kind: MachineKind,
     pos: Vec3,
+    sun: &crate::sky::Sun,
     id: NodeId,
     drill: Option<&Drill>,
     planet: &PlanetRes,
@@ -839,18 +867,31 @@ fn machine_status(
                 fmt_kg(node.output.total())
             );
         }
+        MachineKind::Battery => {
+            let _ = writeln!(
+                s,
+                "  Holds {:.1} GJ; charges or discharges at up to {}",
+                crate::power::BATTERY_CAPACITY / 1e9,
+                crate::power::format_watts(crate::power::BATTERY_RATE)
+            );
+            return;
+        }
         MachineKind::Solar => {
-            let out = crate::power::solar_output(pos);
-            let sun = pos.normalize().dot(crate::sky::SUN_DIR.normalize());
+            let out = crate::power::solar_output(pos, sun.dir);
+            let height = pos.normalize().dot(sun.dir).asin().to_degrees();
+            let hour = sun.local_hour(pos.normalize());
+            let clock = format!("{:02}:{:02}", hour as u32, (hour.fract() * 60.0) as u32);
             if out > 0.0 {
                 let _ = writeln!(
                     s,
-                    "  Making {}: the sun is {:.0} degrees up",
-                    crate::power::format_watts(out),
-                    sun.asin().to_degrees()
+                    "  Making {}: the sun is {height:.0} degrees up (local time {clock})",
+                    crate::power::format_watts(out)
                 );
             } else {
-                s.push_str("  Dark: the sun never rises here. Build on the day side.\n");
+                let _ = writeln!(
+                    s,
+                    "  Night (local time {clock}): batteries carry the grid until sunrise"
+                );
             }
             return;
         }
@@ -1196,6 +1237,34 @@ fn draw_conveyor_flow(
             }
             i += 1;
         }
+    }
+}
+
+/// A solar array's panel, which turns to follow the sun.
+#[derive(Component)]
+struct SolarPanel;
+
+/// Everyone: turns solar panels to face the sun, and lays them flat at
+/// night.
+fn track_sun(
+    time: Res<Time>,
+    sun: Res<crate::sky::Sun>,
+    machines: Query<&Placed>,
+    mut panels: Query<(&ChildOf, &mut Transform), With<SolarPanel>>,
+) {
+    let k = (time.delta_secs() * 2.0).min(1.0);
+    for (parent, mut tf) in &mut panels {
+        let Ok(placed) = machines.get(parent.parent()) else {
+            continue;
+        };
+        let frame = surface_frame(placed.pos());
+        let local = frame.rotation.inverse() * sun.dir;
+        let target = if local.y > -0.05 {
+            Quat::from_rotation_arc(Vec3::Y, (local + Vec3::Y * 0.05).normalize())
+        } else {
+            Quat::IDENTITY
+        };
+        tf.rotation = tf.rotation.slerp(target, k);
     }
 }
 

@@ -104,14 +104,37 @@ down by the same factor. The panel at the bottom right shows the grid.
 | Launch loop | 100 MW (while there's core metal) |
 
 **Solar arrays** (key P, 1 t of solar panels) give up to 2 MW with the sun
-overhead, less as it gets lower, and nothing on the far side, where the sun
-never rises: the moon keeps one face to the sun. To make panels:
+overhead, less as it gets lower, and nothing at night. Their panels turn to
+follow the sun. To make panels:
 
 1. Drills now keep the **regolith** they dig, as well as ore.
 2. A smelter turns regolith into **silicon** (molten regolith
    electrolysis: 1 kg of regolith gives 0.2 kg of silicon).
 3. An assembler makes **solar panels** from 1 kg of silicon and 1 kg of
    frames (2 kg of panels).
+
+### Day and night
+
+![Late afternoon: long shadows, batteries charging](docs/images/day.png)
+
+The moon spins once every 24 minutes, on an axis tilted about 20 degrees,
+so the sun rises and sets and the whole sky (with the Dyson swarm) turns
+overhead. The HUD shows the local time and how high the sun is. The host
+keeps the clock and shares it with everyone in co-op.
+
+**Battery banks** (key B, 500 kg of frames and 1 t of iron ingots) are
+iron-air batteries, like the real ones built for grid storage: each holds
+2 GJ and charges or discharges at up to 4 MW. They charge from spare power
+by day and carry the grid at night; the power panel shows how full they are
+and how long they'll last.
+
+![Just before dawn](docs/images/night.png)
+
+`MEGA_CLOCK=seconds` starts at another time of day (0 is midnight at the
+spawn point's longitude, roughly).
+
+Real orbits (the moon round a planet, the planet round the star) will come
+with the solar system; the day length will then follow from them.
 
 ## Robot swarms
 

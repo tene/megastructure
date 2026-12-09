@@ -373,14 +373,19 @@ fn demo_factory(
             dir * r,
         ));
     }
-    // And a solar array beside the line.
-    factory::spawn_machine(
-        &mut commands,
-        &mut fac,
-        &planet,
-        factory::MachineKind::Solar,
-        (target + (side * 21.0 + target.cross(side) * 12.0) / r).normalize() * r,
-    );
+    // And a solar array and a battery bank beside the line.
+    for (kind, along) in [
+        (factory::MachineKind::Solar, 14.0),
+        (factory::MachineKind::Battery, 28.0),
+    ] {
+        factory::spawn_machine(
+            &mut commands,
+            &mut fac,
+            &planet,
+            kind,
+            (target + (side * along + target.cross(side) * 12.0) / r).normalize() * r,
+        );
+    }
     for w in placed.windows(2) {
         let (a, b) = (w[0], w[1]);
         if let Some(edge) = fac.connect(a.1, b.1, factory::CONVEYOR_CAPACITY) {
