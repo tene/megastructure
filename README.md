@@ -47,7 +47,7 @@ On Linux you need Bevy's usual system packages (for example `libudev-dev`,
 | 3, 4, 5 | Build a drill, smelter or storage silo where you point |
 | 7 | Build a swarm hub |
 | 6 | Conveyor: click the source machine, then the destination |
-| X | Remove the machine you point at (and its conveyors) |
+| X | Remove the machine you point at (and its conveyors). Its parts go back into a silo on that moon; a silo or pad must be emptied first |
 
 Environment variables: `MEGA_SEED` picks the world, `MEGA_VIEW=rim` or
 `MEGA_VIEW=orbit` starts beside a pre-dug pit or in orbit, `MEGA_VIEW=prospect`

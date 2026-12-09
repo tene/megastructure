@@ -134,6 +134,31 @@ pub fn take_from_silos(
     got
 }
 
+/// Puts up to `kg` of `item` into silos on `body`, skipping the silo with
+/// node `except`. Returns how much fitted.
+pub fn put_in_silos(
+    factory: &mut FactoryRes,
+    silos: &Silos,
+    body: BodyId,
+    except: flow::NodeId,
+    item: Item,
+    kg: f64,
+) -> f64 {
+    let mut put = 0.0;
+    for (m, node, b) in silos {
+        if m.kind != MachineKind::Storage || b.0 != body || node.0 == except || put >= kg {
+            continue;
+        }
+        if let Some(n) = factory.node_mut(node.0) {
+            let room = (n.input_capacity - n.input.total()).max(0.0);
+            let add = room.min(kg - put);
+            n.input.add(item, add);
+            put += add;
+        }
+    }
+    put
+}
+
 /// Core metal a launcher can throw, kg/s.
 pub fn launch_rate(kind: MachineKind) -> f64 {
     match kind {

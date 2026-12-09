@@ -114,7 +114,7 @@ fn update(
     tool: Res<Tool>,
     team: Query<&TeamStats>,
     avatars: Query<&Avatar>,
-    colonies: Query<&crate::swarm::ColonyView>,
+    colonies: Query<(&crate::swarm::ColonyView, &crate::terrain::OnBody)>,
     net: Res<NetStatus>,
     mut text: Query<&mut Text, With<HudText>>,
     diagnostics: Res<DiagnosticsStore>,
@@ -302,21 +302,23 @@ fn update(
     if !hover.0.is_empty() {
         s.push_str(&hover.0);
     }
-    let robots: u64 = colonies.iter().map(|c| c.robots).sum();
+    // Swarms on this moon.
+    let here: Vec<&crate::swarm::ColonyView> = colonies
+        .iter()
+        .filter(|(_, b)| b.0 == planet.here)
+        .map(|(c, _)| c)
+        .collect();
+    let robots: u64 = here.iter().map(|c| c.robots).sum();
     if robots > 0 {
         let _ = writeln!(
             s,
             "\nSWARM  {} robots in {} pit{}",
             crate::swarm::count(robots),
-            colonies.iter().count(),
-            if colonies.iter().count() == 1 {
-                ""
-            } else {
-                "s"
-            }
+            here.len(),
+            if here.len() == 1 { "" } else { "s" }
         );
     }
-    if planet.core_mass() < planet.initial_core_mass() || colonies.iter().any(|c| c.at_core) {
+    if planet.core_mass() < planet.initial_core_mass() || here.iter().any(|c| c.at_core) {
         let _ = writeln!(
             s,
             "MOLTEN CORE  radius {:.0} m, {:.1}% left",
@@ -324,22 +326,27 @@ fn update(
             planet.core_mass() / planet.initial_core_mass() * 100.0
         );
     }
-    s.push_str("\nTEAM INVENTORY\n");
     let team = team.single().cloned().unwrap_or_default();
+    let mut inv = String::new();
     if team.tailings > 0.5 {
-        let _ = writeln!(s, "  Drill tailings  {}", format_mass(team.tailings));
+        let _ = writeln!(inv, "  Drill tailings  {}", format_mass(team.tailings));
     }
     for res in Resource::ALL {
         let kg = team.mined[res.index()];
         if kg > 0.5 {
-            let _ = writeln!(s, "  {:<14} {}", res.name(), format_mass(kg));
+            let _ = writeln!(inv, "  {:<14} {}", res.name(), format_mass(kg));
         }
     }
+    if !inv.is_empty() {
+        s.push_str("\nTEAM INVENTORY\n");
+        s.push_str(&inv);
+    }
     s.push_str(
-        "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler  P solar array  B battery  L launch pad  G power receiver
-R change recipe / automatic pad  X remove  E fly / C send cargo (at a pad)
-F fly (Space/Ctrl up/down)",
+        "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump, F fly\n\
+         Tools: 1 dig (LMB dig, RMB dump, wheel size)  2 scanner  6 conveyor  X remove\n\
+         Build: 3 drill  4 smelter  0 assembler  5 silo  P solar  B battery  7 swarm hub\n\
+         \x20      8 mass driver  9 launch loop  L launch pad  G power receiver\n\
+         At a machine: R recipe / automatic pad  E fly  C send cargo",
     );
     text.0 = s;
 }
