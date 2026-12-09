@@ -28,6 +28,7 @@ mod palette;
 mod player;
 mod power;
 mod progress;
+mod save;
 mod sky;
 mod swarm;
 mod terrain;
@@ -41,53 +42,75 @@ use player::{Inventory, Player, PlayerPlugin, spawn_player};
 use terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, TerrainPlugin, edit_terrain};
 
 fn main() -> AppExit {
-    let seed = std::env::var("MEGA_SEED")
+    let mut seed = std::env::var("MEGA_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1234);
-    let launch = match net::Launch::from_args() {
+    let (slot, loaded, args) = match save::SaveSlot::from_args() {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("{e}");
+            return AppExit::error();
+        }
+    };
+    let launch = match net::Launch::from_args(&args) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("{e}");
             return AppExit::error();
         }
     };
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Megastructure: dig a moon".into(),
-                ..default()
-            }),
+    let mut app = App::new();
+    // Only a game that runs the world saves it; joining plays the host's.
+    if matches!(launch, net::Launch::Host | net::Launch::Solo) {
+        if let Some(save) = loaded {
+            seed = save.seed;
+            app.insert_resource(save::PendingLoad(save));
+        }
+        app.insert_resource(slot);
+    }
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Megastructure: dig a moon".into(),
             ..default()
-        }))
-        .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
-        .insert_resource(GlobalAmbientLight {
-            brightness: 120.0,
-            ..default()
-        })
-        .add_plugins((
-            net::NetPlugin { launch, seed },
-            TerrainPlugin,
-            PlayerPlugin,
-            factory::FactoryPlugin,
-            swarm::SwarmPlugin,
-            hud::HudPlugin,
-            compass::CompassPlugin,
-            core::CorePlugin,
-            progress::ProgressPlugin,
-            power::PowerPlugin,
-            sky::SkyPlugin,
-        ))
-        .add_systems(Startup, spawn_sun)
-        .add_systems(
-            OnEnter(GameState::Playing),
-            (setup, demo_factory.run_if(net::is_authority)).chain(),
+        }),
+        ..default()
+    }))
+    .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
+    .insert_resource(GlobalAmbientLight {
+        brightness: 120.0,
+        ..default()
+    })
+    .add_plugins((
+        net::NetPlugin { launch, seed },
+        TerrainPlugin,
+        PlayerPlugin,
+        factory::FactoryPlugin,
+        swarm::SwarmPlugin,
+        hud::HudPlugin,
+        compass::CompassPlugin,
+        core::CorePlugin,
+        progress::ProgressPlugin,
+        power::PowerPlugin,
+        sky::SkyPlugin,
+        save::SavePlugin,
+    ))
+    .add_systems(Startup, spawn_sun)
+    .add_systems(
+        OnEnter(GameState::Playing),
+        (
+            setup,
+            demo_factory
+                .run_if(net::is_authority)
+                .run_if(not(resource_exists::<save::PendingLoad>)),
         )
-        .add_systems(
-            Update,
-            (auto_screenshot, test_actions).run_if(in_state(GameState::Playing)),
-        )
-        .run()
+            .chain(),
+    )
+    .add_systems(
+        Update,
+        (auto_screenshot, test_actions).run_if(in_state(GameState::Playing)),
+    )
+    .run()
 }
 
 /// Where the player starts: mid-latitudes, away from the icy poles.

@@ -49,7 +49,7 @@ pub struct TerrainEdited {
 /// One change to the terrain. Edits are deterministic, so the host sends
 /// these to everyone and each peer applies them to its own copy of the
 /// planet, instead of sending the changed terrain itself.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum TerrainOp {
     /// A terraced pit, as dug by hand.
     Dig {
@@ -116,6 +116,50 @@ pub struct TerrainLog {
     pub ops: Vec<TerrainOp>,
 }
 
+impl TerrainLog {
+    /// Logs an edit. A swarm deepens its pit thousands of times, and only
+    /// the deepest, widest pit matters, so a pit's steps fold into one edit
+    /// (and so do its pumpings of the core): the log stays short, and
+    /// loading a save or joining replays it quickly. Replaying the shorter
+    /// log builds the same moon.
+    pub fn push(&mut self, op: TerrainOp) {
+        let merged = match op {
+            TerrainOp::Excavate {
+                id, radius, floor, ..
+            } => self
+                .take(|o| matches!(o, TerrainOp::Excavate { id: i, .. } if *i == id))
+                .map(|old| match old {
+                    TerrainOp::Excavate {
+                        centre,
+                        radius: r0,
+                        floor: f0,
+                        ..
+                    } => TerrainOp::Excavate {
+                        id,
+                        centre,
+                        radius: radius.max(r0),
+                        floor: floor.min(f0),
+                    },
+                    _ => op,
+                }),
+            TerrainOp::TapCore { id, kg } => self
+                .take(|o| matches!(o, TerrainOp::TapCore { id: i, .. } if *i == id))
+                .map(|old| match old {
+                    TerrainOp::TapCore { kg: k0, .. } => TerrainOp::TapCore { id, kg: kg + k0 },
+                    _ => op,
+                }),
+            _ => None,
+        };
+        self.ops.push(merged.unwrap_or(op));
+    }
+
+    /// Removes and returns the last logged edit that matches.
+    fn take(&mut self, f: impl Fn(&TerrainOp) -> bool) -> Option<TerrainOp> {
+        let i = self.ops.iter().rposition(f)?;
+        Some(self.ops.remove(i))
+    }
+}
+
 /// Applies an edit on the host: changes the planet, logs it for the other
 /// players, and queues the tiles it touched for rebuilding.
 pub fn edit_terrain(
@@ -126,7 +170,7 @@ pub fn edit_terrain(
 ) -> EditResult {
     let r = apply_and_mark(planet, edited, op);
     if r.samples_changed > 0 {
-        log.ops.push(op);
+        log.push(op);
     }
     r
 }
@@ -287,4 +331,80 @@ fn to_bevy_mesh(m: &TileMesh) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone())
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(Indices::U32(m.indices.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use planet::PlanetSpec;
+
+    /// Folding a pit's steps together builds the same moon as replaying
+    /// every step, even with digging and dumping in between.
+    #[test]
+    fn compacted_log_builds_the_same_moon() {
+        let mut full = Planet::new(PlanetSpec::starter_moon(3));
+        let mut short = Planet::new(PlanetSpec::starter_moon(3));
+        let c = Vec3::new(0.45, 0.55, 0.70).normalize();
+        let top = full.height_at_dir(c.as_dvec3());
+        let side = c.any_orthonormal_vector();
+        let at = |m: f32| (c + side * m / top).normalize() * top;
+        let ops = [
+            TerrainOp::Excavate {
+                id: 0,
+                centre: c.into(),
+                radius: 20.0,
+                floor: top - 10.0,
+            },
+            TerrainOp::Dig {
+                centre: at(5.0).into(),
+                radius: 4.0,
+                depth: 6.0,
+            },
+            TerrainOp::Excavate {
+                id: 0,
+                centre: c.into(),
+                radius: 30.0,
+                floor: top - 30.0,
+            },
+            TerrainOp::Dump {
+                centre: at(10.0).into(),
+                radius: 5.0,
+                height: 4.0,
+            },
+            TerrainOp::Dig {
+                centre: at(70.0).into(),
+                radius: 6.0,
+                depth: 5.0,
+            },
+            TerrainOp::Excavate {
+                id: 0,
+                centre: c.into(),
+                radius: 40.0,
+                floor: top - 60.0,
+            },
+            TerrainOp::Dump {
+                centre: at(90.0).into(),
+                radius: 5.0,
+                height: 3.0,
+            },
+        ];
+        let mut log = TerrainLog::default();
+        for op in ops {
+            op.apply(&mut full);
+            log.push(op);
+        }
+        assert_eq!(log.ops.len(), 5);
+        for op in &log.ops {
+            op.apply(&mut short);
+        }
+        for i in -20..=20 {
+            for j in -20..=20 {
+                let d = (c + side * i as f32 * 6.0 / top + c.cross(side) * j as f32 * 6.0 / top)
+                    .normalize()
+                    .as_dvec3();
+                let (a, b) = (full.height_at_dir(d), short.height_at_dir(d));
+                assert!((a - b).abs() < 0.01, "{i},{j}: {a} vs {b}");
+            }
+        }
+    }
 }
