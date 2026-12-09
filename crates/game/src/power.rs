@@ -138,7 +138,7 @@ fn balance(
     for (m, placed, node, colony) in &machines {
         let busy = match m.kind {
             MachineKind::Solar => {
-                supply += solar_output(placed.pos(), sun.dir);
+                supply += solar_output(placed.pos(), sun.dir) * sun.light as f64;
                 false
             }
             MachineKind::Smelter | MachineKind::Assembler => {
