@@ -127,7 +127,7 @@ pub fn delta_v(planets: &PlanetRes, t: f64, from: BodyId, to: BodyId) -> f64 {
     // Climbing out of one moon and landing on the other.
     let escape = |body: BodyId| {
         let p = planets.body(body);
-        p.escape_velocity(p.spec.radius as f64)
+        p.escape_velocity(p.radius() as f64)
     };
     escape(from) + transfer + escape(to)
 }
@@ -459,7 +459,7 @@ fn on_travel(
     // Step off the pad.
     let up = s.at.normalize();
     let side = up.any_orthonormal_vector();
-    let r = planets.body(s.to).spec.radius;
+    let r = planets.body(s.to).radius();
     let dir = (up + side * 9.0 / r).normalize();
     let ground = planets.body(s.to).height_at_dir(dir.as_dvec3());
     commands.server_trigger(ToClients {

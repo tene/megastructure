@@ -148,7 +148,7 @@ pub fn build_tile_mesh(planet: &Planet, tile: TileId) -> TileMesh {
             let h = if (0..=n as i32).contains(&i) && (0..=n as i32).contains(&j) {
                 planet.sample_height(tile.face, i as u32, j as u32)
             } else {
-                planet.height_at_dir(dir)
+                planet.model_height_at_dir(dir)
             };
             pts.push(dir.as_vec3() * h);
         }

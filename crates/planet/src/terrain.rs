@@ -154,6 +154,24 @@ pub struct Planet {
     /// Gravitational constant chosen so the undug planet has
     /// `spec.surface_gravity` at its mean radius.
     game_g: f64,
+    /// How big the planet is now, as a fraction of its original size: a
+    /// swarm taking the whole planet apart shrinks it evenly. Every shape
+    /// is kept in model space (the planet as made) and scaled by this.
+    scale: f32,
+}
+
+impl EditResult {
+    /// The same edit on a planet scaled by `s`: masses scale with volume.
+    fn scaled(mut self, s: f32) -> Self {
+        let k = (s as f64).powi(3);
+        let mut mined = Yield::default();
+        for r in Resource::ALL {
+            mined.add(r, self.mined.get(r) * k);
+        }
+        self.mined = mined;
+        self.placed_kg *= k;
+        self
+    }
 }
 
 impl Planet {
@@ -169,7 +187,33 @@ impl Planet {
             initial_mass,
             mass_change: 0.0,
             game_g,
+            scale: 1.0,
         }
+    }
+
+    /// How big the planet is now, as a fraction of its original size.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Shrinks (or restores) the planet to `scale` of its original size.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale.clamp(1e-3, 1.0);
+    }
+
+    /// The scale after taking `kg` more off the whole planet evenly.
+    pub fn scale_without(&self, kg: f64) -> f32 {
+        let m = self.mass();
+        if m <= 0.0 {
+            return self.scale;
+        }
+        let left = ((m - kg) / m).max(0.0);
+        self.scale * left.cbrt() as f32
+    }
+
+    /// Mean radius now, m.
+    pub fn radius(&self) -> f32 {
+        self.spec.radius * self.scale
     }
 
     pub fn n(&self) -> u32 {
@@ -181,7 +225,7 @@ impl Planet {
     }
 
     pub fn mass(&self) -> f64 {
-        self.initial_mass + self.mass_change
+        (self.initial_mass + self.mass_change) * (self.scale as f64).powi(3)
     }
 
     /// Mass of the molten core when the planet was made, kg.
@@ -232,7 +276,7 @@ impl Planet {
 
     /// Fraction of the original mass that has been removed.
     pub fn fraction_removed(&self) -> f64 {
-        (-self.mass_change / self.initial_mass).max(0.0)
+        (1.0 - self.mass() / self.initial_mass).max(0.0)
     }
 
     pub fn game_g(&self) -> f64 {
@@ -342,8 +386,14 @@ impl Planet {
         }
     }
 
-    /// Surface radius in an arbitrary direction (bilinear between samples).
+    /// Surface radius in an arbitrary direction, as the planet is now.
     pub fn height_at_dir(&self, dir: DVec3) -> f32 {
+        self.model_height_at_dir(dir) * self.scale
+    }
+
+    /// Surface radius in an arbitrary direction (bilinear between samples),
+    /// in model space.
+    pub fn model_height_at_dir(&self, dir: DVec3) -> f32 {
         let n = self.n();
         let (face, a, b) = cube::dir_to_face_param(dir.normalize());
         let gi = cube::param_to_grid(a, n).clamp(0.0, n as f64);
@@ -364,6 +414,11 @@ impl Planet {
     /// Material at world point `p` (planet-centred), taking edits into
     /// account. Returns `None` above the surface.
     pub fn material_at_point(&self, p: Vec3) -> Option<Material> {
+        self.model_material_at_point(p / self.scale)
+    }
+
+    /// [`Planet::material_at_point`] in model space.
+    fn model_material_at_point(&self, p: Vec3) -> Option<Material> {
         let dir = p.as_dvec3().normalize();
         let r = p.length();
         let (face, i, j) = self.nearest_sample(dir);
@@ -419,6 +474,16 @@ impl Planet {
     /// along `dir`, in a cone about 20 degrees wide, up to `range` metres
     /// deep, and reports the richest ore of each kind it passes through.
     pub fn scan(&self, surface: Vec3, dir: Vec3, range: f32) -> ScanResult {
+        let s = self.scale;
+        let mut res = self.model_scan(surface / s, dir, range / s);
+        for hit in res.best.iter_mut().flatten() {
+            hit.point *= s;
+            hit.depth *= s;
+        }
+        res
+    }
+
+    fn model_scan(&self, surface: Vec3, dir: Vec3, range: f32) -> ScanResult {
         let dir = dir.normalize();
         let side = dir.any_orthonormal_vector();
         let side2 = dir.cross(side);
@@ -435,7 +500,7 @@ impl Planet {
             for s in 1..=steps {
                 let t = s as f32 * range / steps as f32;
                 let p = surface + ray * t;
-                let Some(mat) = self.material_at_point(p) else {
+                let Some(mat) = self.model_material_at_point(p) else {
                     continue;
                 };
                 let ores = self.spec.ores_at(p, mat);
@@ -460,7 +525,8 @@ impl Planet {
 
     /// The strongest ore anomaly a sensor at `pos` picks up within `range`.
     pub fn anomaly(&self, pos: Vec3, range: f32) -> Option<crate::deposits::Anomaly> {
-        crate::deposits::strongest_anomaly(&self.spec.deposits, pos, range, 1e-4)
+        let s = self.scale;
+        crate::deposits::strongest_anomaly(&self.spec.deposits, pos / s, range / s, 1e-4)
     }
 
     /// Every grid sample within `angle` radians of `centre`, as
@@ -524,6 +590,11 @@ impl Planet {
     /// layer's stable slope (steep in rock, gentle in regolith). Never digs
     /// into the molten core.
     pub fn dig(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
+        let s = self.scale;
+        self.model_dig(centre / s, radius / s, depth / s).scaled(s)
+    }
+
+    fn model_dig(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
         let c_dir = centre.as_dvec3().normalize();
         let floor_r = (centre.length() - depth).max(self.spec.core_radius + 0.01);
         let profile = WallProfile::new(&self.spec, c_dir, floor_r);
@@ -533,9 +604,11 @@ impl Planet {
     /// Dig a narrow, cased shaft: like [`Planet::dig`] but with near-vertical
     /// walls whatever the rock, as a drill rig does.
     pub fn dig_shaft(&mut self, centre: Vec3, radius: f32, depth: f32) -> EditResult {
+        let s = self.scale;
+        let (centre, radius, depth) = (centre / s, radius / s, depth / s);
         let floor_r = (centre.length() - depth).max(self.spec.core_radius + 0.01);
         let profile = WallProfile::fixed(floor_r, SHAFT_WALL_SLOPE);
-        self.dig_with(centre, radius, profile)
+        self.dig_with(centre, radius, profile).scaled(s)
     }
 
     fn dig_with(&mut self, centre: Vec3, radius: f32, profile: WallProfile) -> EditResult {
@@ -601,6 +674,12 @@ impl Planet {
     /// radius `radius` raised `height` metres above `centre`, with sides at
     /// rubble's angle of repose.
     pub fn dump(&mut self, centre: Vec3, radius: f32, height: f32) -> EditResult {
+        let s = self.scale;
+        self.model_dump(centre / s, radius / s, height / s)
+            .scaled(s)
+    }
+
+    fn model_dump(&mut self, centre: Vec3, radius: f32, height: f32) -> EditResult {
         let n = self.n();
         let c_dir = centre.as_dvec3().normalize();
         let c_r = centre.length();
@@ -1237,6 +1316,44 @@ mod tests {
         // Rubble can't be piled above an excavation's floor.
         let r = p.dump(dir.as_vec3() * h, 3.0, 5.0);
         assert_eq!(r.placed_kg, 0.0);
+    }
+
+    #[test]
+    fn a_shrunk_planet_scales_its_shape_mass_and_digs() {
+        let mut p = Planet::new(PlanetSpec::starter_moon(9));
+        let mut q = Planet::new(PlanetSpec::starter_moon(9));
+        let dir = DVec3::new(0.3, 0.8, 0.5).normalize();
+        let h = p.height_at_dir(dir);
+        let m = p.mass();
+        // Taking half the mass off shrinks it by the cube root of a half.
+        let s = p.scale_without(m * 0.5);
+        assert!((s as f64 - 0.5f64.cbrt()).abs() < 1e-6);
+        p.set_scale(s);
+        assert!((p.mass() / m - 0.5).abs() < 1e-6);
+        assert!((p.height_at_dir(dir) - h * s).abs() < 1e-3);
+        assert!((p.radius() - p.spec.radius * s).abs() < 1e-3);
+        // The same dig, scaled, takes out the same rock, scaled by volume.
+        let at = dir.as_vec3() * h;
+        let big = q.dig(at, 6.0, 3.0).mined.total();
+        let small = p.dig(at * s, 6.0 * s, 3.0 * s).mined.total();
+        assert!(
+            (small / big - (s as f64).powi(3)).abs() < 1e-3,
+            "{small} vs {big}"
+        );
+        // And lowers the ground by the same share.
+        assert!(
+            (p.height_at_dir(dir) / s - q.height_at_dir(dir)).abs() < 0.01,
+            "{} vs {}",
+            p.height_at_dir(dir) / s,
+            q.height_at_dir(dir)
+        );
+        // Materials and scans line up with the smaller ground.
+        let below = dir.as_vec3() * (p.height_at_dir(dir) - 0.5);
+        assert!(p.material_at_point(below).is_some());
+        assert!(
+            p.material_at_point(dir.as_vec3() * (p.height_at_dir(dir) + 0.5))
+                .is_none()
+        );
     }
 
     #[test]

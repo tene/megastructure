@@ -489,7 +489,9 @@ fn draw_target(tool: Res<Tool>, players: Query<&Player>, mut gizmos: Gizmos) {
 
 pub fn format_mass(kg: f64) -> String {
     let a = kg.abs();
-    if a >= 1e9 {
+    if a >= 1e12 {
+        format!("{:.2} Gt", kg / 1e12)
+    } else if a >= 1e9 {
         format!("{:.2} Mt", kg / 1e9)
     } else if a >= 1e6 {
         format!("{:.2} kt", kg / 1e6)

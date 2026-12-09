@@ -486,6 +486,7 @@ fn load(
     }
     for body in 0..planet.bodies.len() as BodyId {
         edited.write(TerrainEdited {
+            rescale: 1.0,
             body,
             dir: DVec3::Y,
             angle: std::f64::consts::PI,

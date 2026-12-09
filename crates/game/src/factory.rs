@@ -868,7 +868,7 @@ fn drill_forecast(planet: &PlanetRes, target: Vec3, out: &mut String) {
         let Some(mat) = planet.material_at_point(p) else {
             continue;
         };
-        let o = planet.spec.ores_at(p, mat);
+        let o = planet.spec.ores_at(p / planet.scale(), mat);
         for (i, g) in [o.iron, o.ilmenite, o.ice].into_iter().enumerate() {
             sum[i] += g;
             if g > 0.05 && first[i].is_none() {

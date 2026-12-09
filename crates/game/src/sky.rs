@@ -458,6 +458,7 @@ fn giant_bands() -> Image {
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     sun: Res<Sun>,
+    planets: Option<Res<PlanetRes>>,
     players: Query<&Transform, (With<Player>, Without<Sky>)>,
     mut sky: Query<&mut Transform, (With<Sky>, Without<StarDisc>, Without<Disc>)>,
     mut star: Query<(&StarDisc, &mut Transform), (Without<Sky>, Without<Disc>, Without<Player>)>,
@@ -486,7 +487,13 @@ fn follow_camera(
         let f = ((o.distance / 30_000.0).ln() / (10_000_000.0f64 / 30_000.0).ln()).clamp(0.0, 1.0);
         let draw = NEAR_DRAW + (FAR_DRAW - NEAR_DRAW) * f as f32;
         tf.translation = o.dir * draw;
-        tf.scale = Vec3::splat(draw * o.radius.tan());
+        // A moon being taken apart looks smaller.
+        let shrunk = o
+            .index
+            .checked_sub(MOON)
+            .and_then(|b| planets.as_ref()?.bodies.get(b))
+            .map_or(1.0, |p| p.scale());
+        tf.scale = Vec3::splat(draw * o.radius.tan() * shrunk);
         tf.rotation = system().bodies[o.index].spin.orientation(sun.t).as_quat();
     }
 }
@@ -510,8 +517,11 @@ fn show_swarm(
     mut collectors: Query<(&Collector, &mut Transform, &mut Visibility)>,
 ) {
     let launched = progress.single().map_or(0.0, |p| p.launched);
-    let shown =
-        (swarm_fraction(launched, planet.initial_core_mass()) * COLLECTORS as f32).ceil() as usize;
+    let shown = (swarm_fraction(
+        launched,
+        planet.body(crate::terrain::STARTER).initial_mass(),
+    ) * COLLECTORS as f32)
+        .ceil() as usize;
     let sun = sky.star;
     let sun_radius = SKY_DISTANCE * sky.star_radius.tan();
     // A fixed frame round the star, so the rings don't spin as it moves.

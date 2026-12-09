@@ -282,6 +282,7 @@ core metal, and unlocks something bigger:
    Lofstrom loop that throws a thousand times more.
 4. **Swarm ring**: launch 10 Mt.
 5. **Hollow moon**: launch the whole core.
+6. **Unmade moon**: take the rest of the moon apart (see below).
 
 Launched metal becomes Dyson swarm collectors circling the sun, which you
 can see in the sky: the swarm fills in as you launch more (on a log scale,
@@ -311,6 +312,26 @@ splits the beam evenly among them. The swarm stays close to the star, so a
 receiver only gets the beam while the star is up (fading out a few degrees
 below the horizon) and loses it when the giant passes in front. Batteries
 carry the night. `MEGA_TEST=beam` puts a receiver in front of you.
+
+### Taking the moon apart
+
+Once a moon's core is pumped out, any swarm hub on it turns to the rest:
+the robots strip the mantle and crust evenly and throw it all into orbit,
+where it joins the swarm. Lifting rock out of the moon's gravity takes
+energy, and the swarm supplies it from the part of its beam the receivers
+aren't using, at half efficiency. That makes it speed up as it goes. Every
+tonne launched adds to the swarm's power, and a smaller moon has a lower
+escape velocity, so each kilogram costs less: about 6 kJ/kg at first, and
+a quarter of that at half size. The robots strip the moon this way until
+only a 100 m nugget is left. Like the real proposals for taking Mercury
+apart, the late stages go fastest.
+
+The whole moon shrinks: hills, pits and all scale down together. Gravity
+drops, the horizon closes in, and your machines and you ride the ground
+down. From the other moon you can watch it get smaller in the sky. The
+goal panel shows how much is gone and how fast. For testing,
+`MEGA_VIEW=core MEGA_TEST=unmake MEGA_LAUNCHED=9e11 MEGA_MILESTONE=5`
+drains the core and starts it straight away.
 
 ## Saving
 

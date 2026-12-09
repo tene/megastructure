@@ -187,6 +187,10 @@ fn run_colonies(
         s.timer = STEP_INTERVAL;
         let c = &mut s.colony;
         c.depth = s.top - s.floor;
+        // A moon being taken apart is stripped evenly, not dug in pits.
+        if planet.body(body.0).scale() < 1.0 {
+            c.done = true;
+        }
         if c.done {
             continue;
         }

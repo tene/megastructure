@@ -91,7 +91,8 @@ fn goal_panel(
         s.push_str(&crate::power::describe(power));
         s.push('\n');
     }
-    crate::progress::describe(p, planet.core_mass(), &mut s);
+    crate::progress::describe(p, crate::progress::Moon::of(&planet), &mut s);
+    crate::unmake::describe(&planet, Some(p), &mut s);
     let s = s.trim_end();
     if text.0 != s {
         text.0 = s.to_string();
@@ -126,7 +127,7 @@ fn update(
     };
     let r = p.pos.length();
     let dir = p.up().as_dvec3();
-    let original = planet.spec.base_height(dir);
+    let original = planet.spec.base_height(dir) * planet.scale();
     let ground = planet.height_at_dir(dir);
 
     let mut s = String::new();
@@ -151,7 +152,7 @@ fn update(
         "{}   seed {}   radius {:.0} m",
         crate::travel::body_name(planet.here).to_uppercase(),
         planet.seed(),
-        planet.spec.radius
+        planet.radius()
     );
     let _ = writeln!(
         s,
@@ -192,7 +193,9 @@ fn update(
     );
     match (tool.target, tool.target_material) {
         (Some(t), Some(m)) => {
-            let ores = planet.spec.ores_at(t - t.normalize() * 0.05, m);
+            let ores = planet
+                .spec
+                .ores_at((t - t.normalize() * 0.05) / planet.scale(), m);
             let _ = write!(
                 s,
                 "Target: {}  {:.1} m away",
@@ -318,7 +321,9 @@ fn update(
             if here.len() == 1 { "" } else { "s" }
         );
     }
-    if planet.core_mass() < planet.initial_core_mass() || here.iter().any(|c| c.at_core) {
+    if planet.core_mass() <= 0.0 {
+        s.push_str("MOLTEN CORE  all pumped out\n");
+    } else if planet.core_mass() < planet.initial_core_mass() || here.iter().any(|c| c.at_core) {
         let _ = writeln!(
             s,
             "MOLTEN CORE  radius {:.0} m, {:.1}% left",
