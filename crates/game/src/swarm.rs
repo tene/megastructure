@@ -179,7 +179,7 @@ fn run_colonies(
                 }
             }
         }
-        s.colony.step(dt as f64 * grid.speed);
+        s.colony.step(dt as f64 * grid.speed(body.0));
         s.timer -= dt;
         if s.timer > 0.0 {
             continue;

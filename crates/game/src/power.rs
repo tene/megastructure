@@ -1,21 +1,23 @@
-//! Power: one grid shared by the whole team. The lander's radioisotope
-//! generator gets things going; solar arrays do the rest, but only where
-//! the sun is up (the moon keeps one face to the sun, so the far side is
-//! always dark). When machines want more than the grid supplies, every
-//! machine slows down by the same factor. Batteries soak up spare power
-//! by day and give it back at night.
+//! Power: one grid on each moon. The lander's radioisotope generator gets
+//! things going on the starter moon, and each launch pad's ship has a
+//! smaller one; solar arrays do the rest, but only where the sun is up.
+//! When machines want more than their moon's grid supplies, every machine
+//! there slows down by the same factor. Batteries soak up spare power by
+//! day and give it back at night.
 
 use crate::factory::{FactoryRes, Machine, MachineKind, Node, Placed};
 use crate::net::{GameState, TeamStats, is_authority};
 use crate::player::Inventory;
 use crate::swarm::ColonyView;
-use crate::terrain::OnBody;
+use crate::terrain::{BODY_COUNT, BodyId, OnBody};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
-/// The lander's radioisotope generator, W. Always on.
+/// The lander's radioisotope generator, on the starter moon, W. Always on.
 pub const LANDER_POWER: f64 = 2.0e6;
+/// A launch pad's ship's generator, W.
+pub const PAD_POWER: f64 = 1.0e6;
 /// One solar array facing the sun straight on, W.
 pub const SOLAR_PEAK: f64 = 2.0e6;
 
@@ -43,9 +45,16 @@ pub fn solar_output(pos: Vec3, sun: Vec3) -> f64 {
     SOLAR_PEAK * pos.normalize().dot(sun).max(0.0) as f64
 }
 
-/// Host: how fast machines run, 0 to 1.
-#[derive(Resource, Clone, Copy)]
+/// Host: each moon's grid.
+#[derive(Resource, Clone)]
 pub struct Grid {
+    pub bodies: Vec<BodyGrid>,
+}
+
+/// One moon's grid.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyGrid {
+    /// How fast machines run, 0 to 1.
     pub speed: f64,
     /// Energy in the batteries, J.
     pub stored: f64,
@@ -54,9 +63,21 @@ pub struct Grid {
 impl Default for Grid {
     fn default() -> Self {
         Self {
-            speed: 1.0,
-            stored: 0.0,
+            bodies: vec![
+                BodyGrid {
+                    speed: 1.0,
+                    stored: 0.0,
+                };
+                BODY_COUNT as usize
+            ],
         }
+    }
+}
+
+impl Grid {
+    /// How fast machines on `body` run, 0 to 1.
+    pub fn speed(&self, body: BodyId) -> f64 {
+        self.bodies.get(body as usize).map_or(1.0, |g| g.speed)
     }
 }
 
@@ -83,9 +104,23 @@ pub fn settle(
     flow
 }
 
-/// The grid, for everyone's HUD. Replicated, with [`TeamStats`].
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Each moon's grid, for everyone's HUD. Replicated, with [`TeamStats`].
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PowerStats {
+    pub bodies: Vec<BodyPower>,
+}
+
+impl Default for PowerStats {
+    fn default() -> Self {
+        Self {
+            bodies: vec![BodyPower::default(); BODY_COUNT as usize],
+        }
+    }
+}
+
+/// One moon's grid, for the HUD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BodyPower {
     /// W available: generation, plus what the batteries give.
     pub supply: f64,
     /// W wanted.
@@ -99,7 +134,7 @@ pub struct PowerStats {
     pub flow: f64,
 }
 
-impl PowerStats {
+impl BodyPower {
     pub fn speed(&self) -> f64 {
         if self.demand <= self.supply || self.demand <= 0.0 {
             1.0
@@ -122,29 +157,34 @@ impl Plugin for PowerPlugin {
     }
 }
 
-/// Host: adds up supply and demand, and sets the grid's speed.
+/// Host: adds up supply and demand on each moon, and sets how fast its
+/// machines run.
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn balance(
     time: Res<Time>,
-    factory: Res<FactoryRes>,
+    mut factory: ResMut<FactoryRes>,
     inventory: Res<Inventory>,
     machines: Query<(&Machine, &Placed, &Node, Option<&ColonyView>, &OnBody)>,
     mut grid: ResMut<Grid>,
     sun: Res<crate::sky::Sun>,
     mut stats: Query<&mut PowerStats, With<TeamStats>>,
 ) {
-    let mut supply = LANDER_POWER;
-    let mut demand = 0.0;
-    let mut batteries = 0;
+    let n = BODY_COUNT as usize;
+    let mut supply = vec![0.0; n];
+    supply[crate::terrain::STARTER as usize] = LANDER_POWER;
+    let mut demand = vec![0.0; n];
+    let mut batteries = vec![0usize; n];
     let core_metal = inventory.0.get(planet::Resource::CoreMetal) > 0.0;
     // The sky over each body.
-    let suns: Vec<crate::sky::Sun> = (0..crate::terrain::BODY_COUNT)
+    let suns: Vec<crate::sky::Sun> = (0..BODY_COUNT)
         .map(|b| crate::sky::Sun::at(sun.t, b))
         .collect();
     for (m, placed, node, colony, body) in &machines {
+        let b = (body.0 as usize).min(n - 1);
         let busy = match m.kind {
             MachineKind::Solar => {
-                let sun = &suns[body.0 as usize];
-                supply += solar_output(placed.pos(), sun.dir) * sun.light as f64;
+                let sun = &suns[b];
+                supply[b] += solar_output(placed.pos(), sun.dir) * sun.light as f64;
                 false
             }
             MachineKind::Smelter | MachineKind::Assembler => {
@@ -154,43 +194,62 @@ fn balance(
             MachineKind::Hub => colony.is_none_or(|c| !c.done),
             MachineKind::Driver | MachineKind::Loop => core_metal,
             MachineKind::Battery => {
-                batteries += 1;
+                batteries[b] += 1;
                 false
             }
-            MachineKind::Storage | MachineKind::Pad => false,
+            MachineKind::Pad => {
+                supply[b] += PAD_POWER;
+                false
+            }
+            MachineKind::Storage => false,
         };
         if busy {
-            demand += draw(m.kind);
+            demand[b] += draw(m.kind);
         }
     }
-    let generation = supply;
-    let capacity = batteries as f64 * BATTERY_CAPACITY;
-    let flow = settle(
-        generation,
-        demand,
-        &mut grid.stored,
-        capacity,
-        batteries as f64 * BATTERY_RATE,
-        time.delta_secs_f64(),
-    );
-    let new = PowerStats {
-        // What the batteries give adds to the supply.
-        supply: generation - flow.min(0.0),
-        demand,
-        generation,
-        stored: grid.stored,
-        capacity,
-        flow,
-    };
-    grid.speed = new.speed();
+    let mut all = PowerStats::default();
+    for b in 0..n {
+        let generation = supply[b];
+        let capacity = batteries[b] as f64 * BATTERY_CAPACITY;
+        let g = &mut grid.bodies[b];
+        let flow = settle(
+            generation,
+            demand[b],
+            &mut g.stored,
+            capacity,
+            batteries[b] as f64 * BATTERY_RATE,
+            time.delta_secs_f64(),
+        );
+        let new = BodyPower {
+            // What the batteries give adds to the supply.
+            supply: generation - flow.min(0.0),
+            demand: demand[b],
+            generation,
+            stored: g.stored,
+            capacity,
+            flow,
+        };
+        g.speed = new.speed();
+        all.bodies[b] = new;
+    }
+    // Machines run at their own moon's speed.
+    for (_, _, node, _, body) in &machines {
+        let speed = grid.speed(body.0);
+        if let Some(n) = factory.node_mut(node.0) {
+            n.speed = speed;
+        }
+    }
     if let Ok(mut s) = stats.single_mut() {
         let close = |a: f64, b: f64, tol: f64| (a - b).abs() <= tol;
-        let same = close(s.supply, new.supply, 1e3)
-            && close(s.demand, new.demand, 1e3)
-            && close(s.flow, new.flow, 1e3)
-            && close(s.stored, new.stored, 0.002 * new.capacity.max(1.0));
+        let same = s.bodies.len() == all.bodies.len()
+            && s.bodies.iter().zip(&all.bodies).all(|(s, new)| {
+                close(s.supply, new.supply, 1e3)
+                    && close(s.demand, new.demand, 1e3)
+                    && close(s.flow, new.flow, 1e3)
+                    && close(s.stored, new.stored, 0.002 * new.capacity.max(1.0))
+            });
         if !same {
-            *s = new;
+            *s = all;
         }
     }
 }
@@ -208,7 +267,7 @@ pub fn format_watts(w: f64) -> String {
 }
 
 /// The POWER line for the HUD.
-pub fn describe(p: &PowerStats) -> String {
+pub fn describe(p: &BodyPower) -> String {
     let speed = p.speed();
     let mut s = format!(
         "POWER  {} used of {} generated",
@@ -247,13 +306,13 @@ mod tests {
 
     #[test]
     fn overload_slows_everything_evenly() {
-        let ok = PowerStats {
+        let ok = BodyPower {
             supply: 4e6,
             demand: 3e6,
             ..default()
         };
         assert_eq!(ok.speed(), 1.0);
-        let over = PowerStats {
+        let over = BodyPower {
             supply: 2e6,
             demand: 8e6,
             ..default()

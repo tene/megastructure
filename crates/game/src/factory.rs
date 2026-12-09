@@ -24,8 +24,9 @@ use std::fmt::Write;
 const FACTORY_HZ: f64 = 20.0;
 /// Conveyor capacity, kg/s.
 pub const CONVEYOR_CAPACITY: f64 = 600.0;
-/// Water a launch pad's tank holds, kg.
-pub const PAD_TANK: f64 = 4_000.0;
+/// What a launch pad's ship can be loaded with, kg: water for propellant
+/// and anything else as cargo. It unloads into a buffer as big.
+pub const PAD_HOLD: f64 = 10_000.0;
 /// A drill digs one step this often, seconds.
 const DRILL_INTERVAL: f32 = 1.0;
 const DRILL_RADIUS: f32 = 2.0;
@@ -301,8 +302,8 @@ fn run_drills(
     mut edited: MessageWriter<TerrainEdited>,
     grid: Res<crate::power::Grid>,
 ) {
-    let dt = time.delta_secs() * grid.speed as f32;
     for (node, mut d, body) in &mut drills {
+        let dt = time.delta_secs() * grid.speed(body.0) as f32;
         d.timer -= dt;
         if d.timer > 0.0 {
             continue;
@@ -352,8 +353,10 @@ fn run_drills(
     }
 }
 
-fn tick_factory(time: Res<Time>, grid: Res<crate::power::Grid>, mut factory: ResMut<FactoryRes>) {
-    factory.tick(time.delta_secs_f64() * grid.speed);
+/// Host: runs the factory. Each machine runs at its own moon's grid speed
+/// (set by the power balance).
+fn tick_factory(time: Res<Time>, mut factory: ResMut<FactoryRes>) {
+    factory.tick(time.delta_secs_f64());
 }
 
 fn surface_frame(pos: Vec3) -> Transform {
@@ -381,8 +384,8 @@ pub fn spawn_machine(
         MachineKind::Hub => {
             factory.depot(&[Item::IronIngot, Item::Titanium], HUB_INPUT, HUB_HOPPER)
         }
-        // Water in, for propellant.
-        MachineKind::Pad => factory.depot(&[Item::Water], PAD_TANK, 0.0),
+        // Anything in, to fly; what arrives comes out.
+        MachineKind::Pad => factory.depot(&Item::ALL, PAD_HOLD, PAD_HOLD),
         // Launchers draw core metal from the team inventory, not belts.
         MachineKind::Driver | MachineKind::Loop | MachineKind::Solar | MachineKind::Battery => {
             factory.storage(0.0)
@@ -831,7 +834,7 @@ fn drill_forecast(planet: &PlanetRes, target: Vec3, out: &mut String) {
 }
 
 pub(crate) fn fmt_kg(kg: f64) -> String {
-    crate::player::format_mass(kg)
+    crate::player::format_mass(kg.max(0.0))
 }
 
 /// Host: writes each machine's readout and each conveyor's load for
@@ -912,7 +915,7 @@ fn machine_status(
     let planet = planets.body(body);
     match kind {
         MachineKind::Pad => {
-            crate::travel::describe(planets, sun.t, body, node.input.get(Item::Water), s);
+            crate::travel::describe(planets, sun.t, body, &node.input, &node.output, s);
             return;
         }
         MachineKind::Hub => {
@@ -1158,7 +1161,7 @@ fn on_build(
     mut factory: ResMut<FactoryRes>,
     planet: Option<Res<PlanetRes>>,
     machines: Query<(&Placed, &OnBody), With<Machine>>,
-    silos: Query<(&Machine, &Node)>,
+    silos: crate::progress::Silos,
     progress: Query<&Progress>,
 ) {
     let Some(planet) = planet else { return };
@@ -1171,21 +1174,26 @@ fn on_build(
         .all(|(p, b)| b.0 != req.body || p.pos().distance(target) > 5.5);
     let unlocked = progress.single().is_ok_and(|p| p.unlocked(req.kind));
     let cost = crate::progress::build_cost(req.kind);
-    let short = cost
-        .iter()
-        .find(|&&(item, kg)| crate::progress::silo_amount(&factory, &silos, item) < kg);
+    let short = cost.iter().find(|&&(item, kg)| {
+        crate::progress::silo_amount(&factory, &silos, Some(req.body), item) < kg
+    });
     let text = if !unlocked {
         format!("{} is locked: see GOAL", req.kind.name())
     } else if let Some(&(item, kg)) = short {
         format!(
-            "Needs {} {} in silos (have {})",
+            "Needs {} {} in silos on this moon (have {})",
             fmt_kg(kg),
             item.name(),
-            fmt_kg(crate::progress::silo_amount(&factory, &silos, item))
+            fmt_kg(crate::progress::silo_amount(
+                &factory,
+                &silos,
+                Some(req.body),
+                item
+            ))
         )
     } else if clear {
         for &(item, kg) in cost {
-            crate::progress::take_from_silos(&mut factory, &silos, item, kg);
+            crate::progress::take_from_silos(&mut factory, &silos, Some(req.body), item, kg);
         }
         spawn_machine(
             &mut commands,

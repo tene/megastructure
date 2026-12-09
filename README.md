@@ -89,10 +89,12 @@ can't starve the others.
 
 ![A solar array beside the demo line](docs/images/solar.png)
 
-Every machine draws from one grid shared by the team. Your lander's
-radioisotope generator gives 2 MW, enough for a first drill, smelter and
-assembler. If machines want more than the grid has, every machine slows
-down by the same factor. The panel at the bottom right shows the grid.
+Each moon has its own grid, shared by the team. Your lander's
+radioisotope generator gives the starter moon 2 MW, enough for a first
+drill, smelter and assembler, and each launch pad's ship lends its moon
+1 MW. If a moon's machines want more than its grid has, every machine there
+slows down by the same factor, and so do the belts leaving them. The panel
+at the bottom right shows the grid of the moon you're on.
 
 | Machine | Draws |
 | --- | --- |
@@ -190,6 +192,8 @@ levels and what the next one needs.
 Bigger machines cost parts from the storage silos: a swarm hub costs 1 t
 of frames, a mass driver 5 t of frames and 1.5 t of actuators, and a launch
 loop 50 t of frames and 15 t of actuators. The build line shows the cost.
+Parts come from silos on the moon you're building on; goals take from
+silos on either moon.
 
 ## The molten core
 
@@ -236,9 +240,22 @@ If there's no pad where you land, your ship becomes one: fill it with
 water from the local ice to fly back.
 
 In co-op each player can be on either moon: the host runs both, and you
-see only what's on the moon you're on. For now the moons share one
-power grid (as if power were beamed between them) and the silos count
-as one store for building.
+see only what's on the moon you're on. Each moon has its own power grid
+and its own silos for building.
+
+### Cargo
+
+A pad holds up to 10 t of anything belted into it: water to burn, and
+everything else as cargo. **E** flies you there with the load; **C** sends
+the load on its own in a lighter, uncrewed ship (4 t dry against 10 t with
+you aboard), which burns less than half the water. The pad shows what each
+would burn: the rocket equation counts the whole load, so heavy cargo needs
+more water, and the water left over arrives as cargo too. At the other end
+the cargo comes out of the pad onto any belt leading away, ready for a silo
+or a machine. So a titanium run is: drill ilmenite on the dark moon, smelt
+it, belt the titanium and some melted ice into the pad, press C, and belt
+it from the starter moon's pad into the assembler. A pad won't take a new
+shipment until its last one has been belted away.
 
 ## Goals: from a foundry to a Dyson swarm
 

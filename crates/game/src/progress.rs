@@ -9,7 +9,7 @@
 use crate::factory::{FactoryRes, Machine, MachineKind, Node};
 use crate::net::{GameState, TeamStats, is_authority};
 use crate::player::{Inventory, Tool};
-use crate::terrain::PlanetRes;
+use crate::terrain::{BodyId, OnBody, PlanetRes};
 use bevy::prelude::*;
 use flow::Item;
 use planet::Resource as Res_;
@@ -98,12 +98,16 @@ pub fn cost_text(kind: MachineKind) -> String {
         .join(" + ")
 }
 
-/// Host: how much of `item` the storage silos hold.
-pub fn silo_amount(factory: &FactoryRes, silos: &Query<(&Machine, &Node)>, item: Item) -> f64 {
+/// The storage silos, and the moon each is on.
+pub type Silos<'w, 's> = Query<'w, 's, (&'static Machine, &'static Node, &'static OnBody)>;
+
+/// Host: how much of `item` the storage silos on `body` hold (on every
+/// moon, if `None`).
+pub fn silo_amount(factory: &FactoryRes, silos: &Silos, body: Option<BodyId>, item: Item) -> f64 {
     silos
         .iter()
-        .filter(|(m, _)| m.kind == MachineKind::Storage)
-        .filter_map(|(_, n)| factory.node(n.0))
+        .filter(|(m, _, b)| m.kind == MachineKind::Storage && body.is_none_or(|x| x == b.0))
+        .filter_map(|(_, n, _)| factory.node(n.0))
         .map(|n| n.input.get(item))
         .sum()
 }
@@ -112,13 +116,14 @@ pub fn silo_amount(factory: &FactoryRes, silos: &Query<(&Machine, &Node)>, item:
 /// much it got.
 pub fn take_from_silos(
     factory: &mut FactoryRes,
-    silos: &Query<(&Machine, &Node)>,
+    silos: &Silos,
+    body: Option<BodyId>,
     item: Item,
     kg: f64,
 ) -> f64 {
     let mut got = 0.0;
-    for (m, node) in silos {
-        if m.kind != MachineKind::Storage || got >= kg {
+    for (m, node, b) in silos {
+        if m.kind != MachineKind::Storage || got >= kg || body.is_some_and(|x| x != b.0) {
             continue;
         }
         if let Some(n) = factory.node_mut(node.0) {
@@ -235,7 +240,7 @@ pub fn starting_milestone() -> u8 {
 /// Host: launchers throw core metal from the team inventory into orbit.
 fn launch(
     time: Res<Time>,
-    machines: Query<&Machine>,
+    machines: Query<(&Machine, &crate::terrain::OnBody)>,
     mut inventory: ResMut<Inventory>,
     mut progress: Query<&mut Progress, With<TeamStats>>,
     grid: Res<crate::power::Grid>,
@@ -244,7 +249,10 @@ fn launch(
         return;
     };
     let dt = time.delta_secs_f64();
-    let capacity: f64 = machines.iter().map(|m| launch_rate(m.kind)).sum::<f64>() * grid.speed;
+    let capacity: f64 = machines
+        .iter()
+        .map(|(m, b)| launch_rate(m.kind) * grid.speed(b.0))
+        .sum();
     let have = inventory.0.get(Res_::CoreMetal);
     let kg = (capacity * dt).min(have);
     if kg > 0.0 {
@@ -264,7 +272,7 @@ fn launch(
 fn pay_milestones(
     planet: Res<PlanetRes>,
     mut factory: ResMut<FactoryRes>,
-    silos: Query<(&Machine, &Node)>,
+    silos: Silos,
     mut progress: Query<&mut Progress, With<TeamStats>>,
 ) {
     let Ok(mut p) = progress.single_mut() else {
@@ -272,7 +280,8 @@ fn pay_milestones(
     };
     let mut next = p.clone();
     let reached = next.advance(planet.core_mass(), |item, kg| {
-        take_from_silos(&mut factory, &silos, item, kg)
+        // The team's goals count silos on every moon.
+        take_from_silos(&mut factory, &silos, None, item, kg)
     });
     if next != *p {
         *p = next;

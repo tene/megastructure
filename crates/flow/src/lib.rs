@@ -214,6 +214,9 @@ pub struct Node {
     pub produced_rate: f64,
     /// The recipe last used, if a converter.
     pub active_recipe: Option<Recipe>,
+    /// How fast it runs, 0 to 1 (below 1 when its power grid is short).
+    /// Machines work, and conveyors leaving them move, at this speed.
+    pub speed: f64,
 }
 
 impl Node {
@@ -307,6 +310,7 @@ impl Factory {
             output_capacity,
             produced_rate: 0.0,
             active_recipe: None,
+            speed: 1.0,
         }));
         NodeId(self.nodes.len() as u32 - 1)
     }
@@ -458,6 +462,7 @@ impl Factory {
             let NodeKind::Converter { recipes, selected } = &n.kind else {
                 continue;
             };
+            let work = dt * n.speed.clamp(0.0, 1.0);
             let out_space = (n.output_capacity - n.output.total()).max(0.0);
             let mut produced = 0.0;
             let mut used = None;
@@ -467,7 +472,7 @@ impl Factory {
                 None => recipes.iter().find(|r| has_all(r)),
             };
             if let Some(r) = recipe.copied() {
-                let mut batches = (r.rate * dt).min(out_space / r.out);
+                let mut batches = (r.rate * work).min(out_space / r.out);
                 for &(item, kg) in r.inputs {
                     batches = batches.min(n.input.get(item) / kg);
                 }
@@ -495,7 +500,12 @@ impl Factory {
                 let Some(edge) = self.edges[ei].clone() else {
                     continue;
                 };
-                let moved = self.move_along(&edge, dt);
+                let speed = self
+                    .nodes
+                    .get(edge.from.0 as usize)
+                    .and_then(|n| n.as_ref())
+                    .map_or(1.0, |n| n.speed.clamp(0.0, 1.0));
+                let moved = self.move_along(&edge, dt * speed);
                 let e = self.edges[ei].as_mut().unwrap();
                 if let Some((item, kg)) = moved {
                     e.last_item = Some(item);
@@ -570,6 +580,24 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unpowered_machines_and_their_belts_slow_down() {
+        let make = |speed: f64| {
+            let mut f = Factory::new();
+            let smelter = f.smelter();
+            let silo = f.storage(1e6);
+            f.connect(smelter, silo, 600.0).unwrap();
+            let n = f.node_mut(smelter).unwrap();
+            n.input.add(Item::IronOre, 400.0);
+            n.speed = speed;
+            run(&mut f, 0.5, |_| {});
+            f.node(silo).unwrap().input.get(Item::IronIngot)
+        };
+        let (full, half, off) = (make(1.0), make(0.5), make(0.0));
+        assert!(full > 0.0 && off == 0.0, "{full} {off}");
+        assert!((half - full / 2.0).abs() < full * 0.1, "{full} {half}");
+    }
+
     #[test]
     fn depots_take_only_what_they_accept_and_offer_their_output() {
         let mut f = Factory::new();
