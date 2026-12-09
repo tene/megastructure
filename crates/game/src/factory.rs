@@ -178,13 +178,26 @@ pub struct Node(pub NodeId);
 #[derive(Component)]
 pub struct Drill {
     /// Surface direction the drill digs down along.
-    dir: Vec3,
+    pub(crate) dir: Vec3,
     /// Ground radius where it was built.
-    built_at: f32,
+    pub(crate) built_at: f32,
     timer: f32,
     /// Ore fraction of the last step, by item.
     last_grade: Option<(Item, f64)>,
     status: &'static str,
+}
+
+impl Drill {
+    /// A drill as it was saved.
+    pub(crate) fn restored(dir: Vec3, built_at: f32) -> Self {
+        Self {
+            dir,
+            built_at,
+            timer: 0.0,
+            last_grade: None,
+            status: "Starting",
+        }
+    }
 }
 
 /// A conveyor between two machines. Replicated.

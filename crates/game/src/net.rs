@@ -65,14 +65,17 @@ pub enum Launch {
 
 impl Launch {
     /// `megastructure [host | solo | join [ADDRESS[:PORT]]]`
-    pub fn from_args() -> Result<Self, String> {
-        let args: Vec<String> = std::env::args().skip(1).collect();
+    /// Reads the role from the command line (with save flags taken out).
+    pub fn from_args(args: &[String]) -> Result<Self, String> {
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             [] | ["host"] => Ok(Launch::Host),
             ["solo"] => Ok(Launch::Solo),
             ["join"] => Ok(Launch::Search),
             ["join", addr] => parse_addr(addr).map(Launch::Join),
-            _ => Err("usage: megastructure [host | solo | join [ADDRESS[:PORT]]]".into()),
+            _ => Err(
+                "usage: megastructure [host | solo] [--world NAME] [--new] | join [ADDRESS[:PORT]]"
+                    .into(),
+            ),
         }
     }
 }

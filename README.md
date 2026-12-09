@@ -227,6 +227,26 @@ For testing, `MEGA_MILESTONE=n` starts with n goals reached and
 `MEGA_LAUNCHED=kg` starts with that much launched. `MEGA_VIEW=dyson` looks
 at the sun.
 
+## Saving
+
+The game that runs the world (hosting or solo) saves it to
+`saves/world.json` when you press F5, every three minutes, and when you
+quit, and picks it up again the next time you start. Joining players play
+the host's world, so they don't save.
+
+```sh
+cargo run --release -- --new              # start a fresh world (the old save is kept as saves/world-<time>.json)
+cargo run --release -- --world mars       # keep a second world in saves/mars.json
+cargo run --release -- solo --world mars --new
+```
+
+A save holds the world seed and the list of terrain edits, which rebuild
+the moon exactly, plus the machines and what's in them, the conveyors, the
+swarms, the team's inventory and goals, the batteries, the time of day and
+where you were standing. A swarm deepens its pit thousands of times, so
+the edit log folds each pit's steps into one; loading a world (or joining
+one) replays a few edits rather than thousands.
+
 ## Co-op
 
 ![A second player's view: the host hovering over the shared factory](docs/images/coop.png)

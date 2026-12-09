@@ -73,19 +73,19 @@ pub struct ColonyView {
 
 /// Host only: the colony itself.
 #[derive(Component)]
-struct ColonyState {
-    colony: Colony,
-    upgrades: Upgrades,
-    excavation: u32,
-    centre: DVec3,
+pub(crate) struct ColonyState {
+    pub(crate) colony: Colony,
+    pub(crate) upgrades: Upgrades,
+    pub(crate) excavation: u32,
+    pub(crate) centre: DVec3,
     /// Ground radius where the hub was built.
-    top: f32,
-    floor: f32,
-    timer: f32,
+    pub(crate) top: f32,
+    pub(crate) floor: f32,
+    pub(crate) timer: f32,
 }
 
 #[derive(Resource, Default)]
-struct NextExcavation(u32);
+pub(crate) struct NextExcavation(pub(crate) u32);
 
 /// Host: gives each new hub its colony.
 fn init_hubs(
@@ -114,7 +114,7 @@ fn init_hubs(
     }
 }
 
-fn view_of(s: &ColonyState) -> ColonyView {
+pub(crate) fn view_of(s: &ColonyState) -> ColonyView {
     let c = &s.colony;
     ColonyView {
         robots: c.robots,
