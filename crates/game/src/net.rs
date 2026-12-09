@@ -236,6 +236,7 @@ impl Plugin for NetPlugin {
             .replicate::<TeamStats>()
             .replicate::<crate::progress::Progress>()
             .replicate::<crate::power::PowerStats>()
+            .replicate::<crate::sky::WorldClock>()
             .replicate::<crate::swarm::ColonyView>()
             .add_client_message::<Pose>(Channel::Unreliable)
             .add_client_event::<DigRequest>(Channel::Ordered)
@@ -383,6 +384,7 @@ fn spawn_shared(mut commands: Commands) {
     commands.spawn((
         TeamStats::default(),
         crate::power::PowerStats::default(),
+        crate::sky::WorldClock::default(),
         crate::progress::Progress {
             reached: crate::progress::starting_milestone(),
             // For testing the swarm's look: MEGA_LAUNCHED=kg.

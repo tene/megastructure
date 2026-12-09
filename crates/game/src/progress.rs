@@ -77,6 +77,7 @@ pub fn build_cost(kind: MachineKind) -> &'static [(Item, f64)] {
         MachineKind::Driver => &[(Item::Frame, 5_000.0), (Item::Actuator, 1_500.0)],
         MachineKind::Loop => &[(Item::Frame, 50_000.0), (Item::Actuator, 15_000.0)],
         MachineKind::Solar => &[(Item::SolarPanel, 1_000.0)],
+        MachineKind::Battery => &[(Item::Frame, 500.0), (Item::IronIngot, 1_000.0)],
         MachineKind::Drill
         | MachineKind::Smelter
         | MachineKind::Assembler

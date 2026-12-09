@@ -115,6 +115,7 @@ fn update(
     mut text: Query<&mut Text, With<HudText>>,
     diagnostics: Res<DiagnosticsStore>,
     hover: Res<crate::factory::HoverInfo>,
+    sun: Res<crate::sky::Sun>,
 ) {
     let (Ok(p), Ok(mut text)) = (players.single(), text.single_mut()) else {
         return;
@@ -160,6 +161,19 @@ fn update(
         if p.flying { "FLYING" } else { "Walking" },
         ground - original,
         r - ground,
+    );
+    let hour = sun.local_hour(p.up());
+    let height = p.up().dot(sun.dir).asin().to_degrees();
+    let _ = writeln!(
+        s,
+        "Local time {:02}:{:02}   sun {}",
+        hour as u32,
+        (hour.fract() * 60.0) as u32,
+        if height > 0.0 {
+            format!("{height:.0} degrees up")
+        } else {
+            "down".to_string()
+        }
     );
     match (tool.target, tool.target_material) {
         (Some(t), Some(m)) => {
@@ -308,7 +322,7 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler  P solar array
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler  P solar array  B battery
 R change recipe  X remove
 F fly (Space/Ctrl up/down)",
     );
