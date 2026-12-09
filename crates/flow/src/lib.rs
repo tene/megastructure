@@ -210,6 +210,9 @@ pub struct Node {
     /// Most each buffer may hold, in kg.
     pub input_capacity: f64,
     pub output_capacity: f64,
+    /// Input room kept for one item, kg: others can't fill it (a launch
+    /// pad keeps room for its propellant).
+    pub reserve: Option<(Item, f64)>,
     /// Recent rate of output production, kg/s (smoothed).
     pub produced_rate: f64,
     /// The recipe last used, if a converter.
@@ -237,7 +240,12 @@ impl Node {
     /// the items its recipes use, so one plentiful input can't crowd out
     /// another.
     fn room_for(&self, item: Item) -> f64 {
-        let total = self.input_space();
+        let mut total = self.input_space();
+        if let Some((kept, kg)) = self.reserve
+            && kept != item
+        {
+            total = (total - (kg - self.input.get(kept)).max(0.0)).max(0.0);
+        }
         let NodeKind::Converter { recipes, .. } = &self.kind else {
             return total;
         };
@@ -311,6 +319,7 @@ impl Factory {
             produced_rate: 0.0,
             active_recipe: None,
             speed: 1.0,
+            reserve: None,
         }));
         NodeId(self.nodes.len() as u32 - 1)
     }
@@ -617,6 +626,26 @@ mod tests {
         assert!((h.input.get(Item::Titanium) - 50.0).abs() < 1e-6);
         assert_eq!(h.input.get(Item::Water), 0.0);
         assert!((f.node(silo).unwrap().input.get(Item::IronOre) - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_reserve_keeps_room_for_one_item() {
+        let mut f = Factory::new();
+        let ti = f.source(1e6);
+        let water = f.source(1e6);
+        let pad = f.depot(&Item::ALL, 1000.0, 0.0);
+        f.node_mut(pad).unwrap().reserve = Some((Item::Water, 300.0));
+        f.connect(ti, pad, 100.0).unwrap();
+        f.node_mut(ti).unwrap().output.add(Item::Titanium, 5000.0);
+        run(&mut f, 20.0, |_| {});
+        // Titanium stops short, leaving room for the water.
+        assert!((f.node(pad).unwrap().input.get(Item::Titanium) - 700.0).abs() < 1e-6);
+        f.connect(water, pad, 100.0).unwrap();
+        f.node_mut(water).unwrap().output.add(Item::Water, 5000.0);
+        run(&mut f, 20.0, |_| {});
+        let p = f.node(pad).unwrap();
+        assert!((p.input.get(Item::Water) - 300.0).abs() < 1e-6);
+        assert!((p.input.total() - 1000.0).abs() < 1e-6);
     }
 
     #[test]

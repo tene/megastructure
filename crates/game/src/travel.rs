@@ -18,7 +18,7 @@
 //! it and come back.
 
 use crate::factory::{FactoryRes, Machine, MachineKind, Node, Placed, fmt_kg, spawn_machine};
-use crate::net::{self, GameState};
+use crate::net::{self, GameState, is_authority};
 use crate::player::{Player, Tool};
 use crate::sky::{GIANT, sky_index, system};
 use crate::terrain::{BodyId, DARK_MOON, OnBody, PlanetRes, STARTER};
@@ -26,7 +26,7 @@ use bevy::ecs::entity::MapEntities;
 use bevy::input::keyboard::KeyCode;
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
-use flow::Item;
+use flow::{Item, NodeId};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
@@ -63,7 +63,8 @@ impl Plugin for TravelPlugin {
             .add_server_event::<Landed>(Channel::Ordered)
             .add_observer(on_travel)
             .add_observer(on_landed)
-            .add_systems(Update, travel_input.run_if(in_state(GameState::Playing)));
+            .add_systems(Update, travel_input.run_if(in_state(GameState::Playing)))
+            .add_systems(Update, auto_launch.run_if(is_authority));
     }
 }
 
@@ -162,16 +163,69 @@ pub fn next_window(planets: &PlanetRes, t: f64, from: BodyId) -> (f64, f64) {
     best
 }
 
+/// Launches cost at most this much more than the best one while a
+/// launch window is open.
+pub const WINDOW_SLACK: f64 = 1.05;
+
+/// Whether a launch window from `from` is open at `t`.
+pub fn window_open(planets: &PlanetRes, t: f64, from: BodyId) -> bool {
+    let now = propellant(delta_v(planets, t, from, destination(from)));
+    now <= next_window(planets, t, from).1 * WINDOW_SLACK
+}
+
+/// A pad that ships its load on its own (R switches it on and off): once
+/// it's full and a launch window is open, if it has the water.
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct AutoLaunch {
+    /// Shipments sent, and what the last one carried, kg.
+    pub sent: u32,
+    pub last: f64,
+}
+
+/// Whether a pad's load counts as full, to launch on its own.
+pub fn is_full(load: &flow::Stock) -> bool {
+    load.total() >= crate::factory::PAD_HOLD * 0.99
+}
+
+/// What an automatic pad is waiting for, if anything.
+pub fn auto_waits_for(
+    planets: &PlanetRes,
+    t: f64,
+    from: BodyId,
+    load: &flow::Stock,
+) -> Option<String> {
+    let to = destination(from);
+    if !is_full(load) {
+        return Some(format!(
+            "to be full ({} more)",
+            fmt_kg(crate::factory::PAD_HOLD - load.total())
+        ));
+    }
+    if !window_open(planets, t, from) {
+        let (wait, _) = next_window(planets, t, from);
+        return Some(format!(
+            "the launch window, in {} min",
+            (wait / 60.0).round()
+        ));
+    }
+    let need = burn(delta_v(planets, t, from, to), CARGO_DRY_MASS, load.total());
+    if load.get(Item::Water) < need {
+        return Some(format!("more water (needs {})", fmt_kg(need)));
+    }
+    None
+}
+
 /// HUD lines for a pad holding `load`.
+#[allow(clippy::too_many_arguments)]
 pub fn describe(
     planets: &PlanetRes,
     t: f64,
     from: BodyId,
     load: &flow::Stock,
     unloaded: &flow::Stock,
+    auto: Option<&AutoLaunch>,
     s: &mut String,
 ) {
-    use crate::factory::fmt_kg;
     use std::fmt::Write;
     let to = destination(from);
     let total = load.total();
@@ -190,6 +244,29 @@ pub fn describe(
             fmt_kg(unloaded.total())
         );
     }
+    match auto {
+        Some(a) => {
+            let waiting = auto_waits_for(planets, t, from, load)
+                .map_or("launching".to_string(), |w| format!("waiting for {w}"));
+            let _ = writeln!(
+                s,
+                "  Automatic to {}: {waiting}   (R for manual)",
+                body_name(to)
+            );
+            if a.sent > 0 {
+                let _ = writeln!(
+                    s,
+                    "  Sent {} shipment{}, the last with {} of cargo",
+                    a.sent,
+                    if a.sent == 1 { "" } else { "s" },
+                    fmt_kg(a.last)
+                );
+            }
+        }
+        None => {
+            let _ = writeln!(s, "  Manual   (R to ship automatically when full)");
+        }
+    }
     let dv = delta_v(planets, t, from, to);
     let crewed = burn(dv, DRY_MASS, total);
     let cargo = burn(dv, CARGO_DRY_MASS, total);
@@ -200,8 +277,10 @@ pub fn describe(
         fmt_kg(crewed),
         fmt_kg(cargo)
     );
-    let (wait, best) = next_window(planets, t, from);
-    if wait > 0.0 {
+    if window_open(planets, t, from) {
+        let _ = writeln!(s, "  The launch window is open now");
+    } else {
+        let (wait, best) = next_window(planets, t, from);
         let now = propellant(dv);
         let _ = writeln!(
             s,
@@ -209,8 +288,6 @@ pub fn describe(
             (wait / 60.0).round(),
             (1.0 - best / now) * 100.0
         );
-    } else {
-        let _ = writeln!(s, "  The launch window is open now");
     }
 }
 
@@ -232,8 +309,104 @@ fn travel_input(
     }
 }
 
-/// Host: flies a player from a pad, if it has the water.
-#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
+/// A launch that happened.
+pub struct Shipment {
+    pub to: BodyId,
+    /// Water burned and cargo carried, kg.
+    pub burned: f64,
+    pub carried: f64,
+    /// Where the ship landed.
+    pub at: Vec3,
+}
+
+/// Host: launches the load of the pad with node `node` on `from` to the
+/// other moon, given every pad as (moon, node, position), which it adds to. The cargo comes
+/// out of a pad there, or the ship becomes one. Says why not if it can't.
+#[allow(clippy::too_many_arguments)]
+pub fn ship(
+    commands: &mut Commands,
+    factory: &mut flow::Factory,
+    planets: &PlanetRes,
+    t: f64,
+    pads: &mut Vec<(BodyId, NodeId, Vec3)>,
+    node: NodeId,
+    from: BodyId,
+    crewed: bool,
+) -> Result<Shipment, String> {
+    let to = destination(from);
+    let Some(load) = factory.node(node).map(|n| n.input.clone()) else {
+        return Err("That pad is gone".into());
+    };
+    let dry = if crewed { DRY_MASS } else { CARGO_DRY_MASS };
+    let need = burn(delta_v(planets, t, from, to), dry, load.total());
+    let have = load.get(Item::Water);
+    if have < need {
+        return Err(format!(
+            "Needs {} of water to reach {} with this load (has {})",
+            fmt_kg(need),
+            body_name(to),
+            fmt_kg(have)
+        ));
+    }
+    // Burn the water; the rest of the load is cargo.
+    let mut cargo = load;
+    cargo.take(Item::Water, need);
+    let existing = pads
+        .iter()
+        .find(|(b, _, _)| *b == to)
+        .map(|&(_, n, p)| (n, p));
+    if let Some((dest, _)) = existing {
+        let waiting = factory.node(dest).map_or(0.0, |n| n.output.total());
+        if cargo.total() > 1.0 && waiting + cargo.total() > crate::factory::PAD_HOLD {
+            return Err(format!(
+                "The pad on {} still holds {} of unloaded cargo: belt it away first",
+                body_name(to),
+                fmt_kg(waiting)
+            ));
+        }
+    }
+    if let Some(n) = factory.node_mut(node) {
+        n.input = flow::Stock::default();
+    }
+    // Land at a pad there, or make the ship into one.
+    let (dest, at) = match existing {
+        Some(x) => x,
+        None => {
+            let dir = landing_dir(planets, to);
+            let p = dir * planets.body(to).height_at_dir(dir.as_dvec3());
+            let (_, n) = spawn_machine(commands, factory, planets, to, MachineKind::Pad, p);
+            pads.push((to, n, p));
+            (n, p)
+        }
+    };
+    let carried = cargo.total();
+    if let Some(n) = factory.node_mut(dest) {
+        for (item, kg) in cargo.iter() {
+            n.output.add(item, kg);
+        }
+    }
+    info!(
+        "A {} ship flew to {}, burning {need:.0} kg of water and carrying {carried:.0} kg",
+        if crewed { "crewed" } else { "cargo" },
+        body_name(to)
+    );
+    Ok(Shipment {
+        to,
+        burned: need,
+        carried,
+        at,
+    })
+}
+
+/// Every pad, as `ship` wants them.
+fn pad_list(pads: &Query<(&Machine, &Node, &OnBody, &Placed)>) -> Vec<(BodyId, NodeId, Vec3)> {
+    pads.iter()
+        .filter(|(m, ..)| m.kind == MachineKind::Pad)
+        .map(|(_, n, b, p)| (b.0, n.0, p.pos()))
+        .collect()
+}
+
+/// Host: flies a player from a pad, or sends its load.
 fn on_travel(
     req: On<FromClient<TravelRequest>>,
     mut commands: Commands,
@@ -249,119 +422,101 @@ fn on_travel(
     if m.kind != MachineKind::Pad {
         return;
     }
-    let to = destination(from.0);
-    let Some(load) = factory.node(node.0).map(|n| n.input.clone()) else {
-        return;
-    };
-    let dry = if req.crewed { DRY_MASS } else { CARGO_DRY_MASS };
-    let need = burn(delta_v(&planets, sun.t, from.0, to), dry, load.total());
-    let have = load.get(Item::Water);
-    if have < need {
-        net::reply(
-            &mut commands,
-            req.client_id,
-            format!(
-                "Needs {} of water to reach {} with this load (has {})",
-                fmt_kg(need),
-                body_name(to),
-                fmt_kg(have)
-            ),
-        );
-        return;
-    }
-    // Burn the water; the rest of the load is cargo.
-    let mut cargo = load;
-    cargo.take(Item::Water, need);
-    // Land at a pad there, or make the ship into one.
-    let existing = pads
-        .iter()
-        .find(|(m, _, b, _)| m.kind == MachineKind::Pad && b.0 == to)
-        .map(|(_, n, _, p)| (n.0, p.pos()));
-    if let Some((dest, _)) = existing {
-        let waiting = factory.node(dest).map_or(0.0, |n| n.output.total());
-        if cargo.total() > 1.0 && waiting + cargo.total() > crate::factory::PAD_HOLD {
-            net::reply(
-                &mut commands,
-                req.client_id,
-                format!(
-                    "The pad on {} still holds {} of unloaded cargo: belt it away first",
-                    body_name(to),
-                    fmt_kg(waiting)
-                ),
-            );
+    let mut list = pad_list(&pads);
+    let shipped = ship(
+        &mut commands,
+        &mut factory,
+        &planets,
+        sun.t,
+        &mut list,
+        node.0,
+        from.0,
+        req.crewed,
+    );
+    let s = match shipped {
+        Ok(s) => s,
+        Err(why) => {
+            net::reply(&mut commands, req.client_id, why);
             return;
         }
-    }
-    if let Some(n) = factory.node_mut(node.0) {
-        n.input = flow::Stock::default();
-    }
-    let (dest, at) = match existing {
-        Some(x) => x,
-        None => {
-            let dir = landing_dir(&planets, to);
-            let p = dir * planets.body(to).height_at_dir(dir.as_dvec3());
-            let (_, n) = spawn_machine(
-                &mut commands,
-                &mut factory,
-                &planets,
-                to,
-                MachineKind::Pad,
-                p,
-            );
-            (n, p)
-        }
     };
-    let carried = cargo.total();
-    if let Some(n) = factory.node_mut(dest) {
-        for (item, kg) in cargo.iter() {
-            n.output.add(item, kg);
-        }
-    }
-    info!(
-        "A {} ship flew to {}, burning {need:.0} kg of water and carrying {carried:.0} kg",
-        if req.crewed { "crewed" } else { "cargo" },
-        body_name(to)
-    );
-    let what = if carried > 0.0 {
-        format!(" with {} of cargo", fmt_kg(carried))
+    let what = if s.carried > 0.0 {
+        format!(" with {} of cargo", fmt_kg(s.carried))
     } else {
         String::new()
     };
+    let to = body_name(s.to);
+    let burned = fmt_kg(s.burned);
     if !req.crewed {
         net::reply(
             &mut commands,
             req.client_id,
-            format!(
-                "Sent a ship to {}{what} ({} of water burned)",
-                body_name(to),
-                fmt_kg(need)
-            ),
+            format!("Sent a ship to {to}{what} ({burned} of water burned)"),
         );
         return;
     }
     // Step off the pad.
-    let up = at.normalize();
+    let up = s.at.normalize();
     let side = up.any_orthonormal_vector();
-    let r = planets.body(to).spec.radius;
+    let r = planets.body(s.to).spec.radius;
     let dir = (up + side * 9.0 / r).normalize();
-    let ground = planets.body(to).height_at_dir(dir.as_dvec3());
+    let ground = planets.body(s.to).height_at_dir(dir.as_dvec3());
     commands.server_trigger(ToClients {
         targets: SendTargets::Single(req.client_id),
         message: Landed {
-            body: to,
+            body: s.to,
             pos: (dir * (ground + 0.5)).into(),
-            pad: at.into(),
+            pad: s.at.into(),
         },
     });
     net::reply(
         &mut commands,
         req.client_id,
-        format!(
-            "Landed on {}{what} ({} of water burned)",
-            body_name(to),
-            fmt_kg(need)
-        ),
+        format!("Landed on {to}{what} ({burned} of water burned)"),
     );
+}
+
+/// Host: automatic pads ship their load once they're full and a launch
+/// window is open. Checked every few seconds.
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
+fn auto_launch(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut timer: Local<f32>,
+    planets: Option<Res<PlanetRes>>,
+    sun: Res<crate::sky::Sun>,
+    mut factory: ResMut<FactoryRes>,
+    pads: Query<(&Machine, &Node, &OnBody, &Placed)>,
+    mut autos: Query<(&Node, &OnBody, &mut AutoLaunch)>,
+) {
+    let Some(planets) = planets else { return };
+    *timer += time.delta_secs();
+    if *timer < 2.0 {
+        return;
+    }
+    *timer = 0.0;
+    let mut list = pad_list(&pads);
+    for (node, from, mut auto) in &mut autos {
+        let Some(load) = factory.node(node.0).map(|n| n.input.clone()) else {
+            continue;
+        };
+        if auto_waits_for(&planets, sun.t, from.0, &load).is_some() {
+            continue;
+        }
+        if let Ok(s) = ship(
+            &mut commands,
+            &mut factory,
+            &planets,
+            sun.t,
+            &mut list,
+            node.0,
+            from.0,
+            false,
+        ) {
+            auto.sent += 1;
+            auto.last = s.carried;
+        }
+    }
 }
 
 /// Player: arrives on the other moon.
@@ -425,6 +580,56 @@ mod tests {
         let b = burn(dv, DRY_MASS, load);
         let ratio = (DRY_MASS + load) / (DRY_MASS + load - b);
         assert!((ratio - (dv / EXHAUST_VELOCITY).exp()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn automatic_pads_wait_until_full_in_a_window_with_water() {
+        let planets = PlanetRes::new(1);
+        let full = |water: f64| {
+            let mut s = flow::Stock::default();
+            s.add(Item::Water, water);
+            s.add(Item::Titanium, crate::factory::PAD_HOLD - water);
+            s
+        };
+        // Find an open window and a closed one.
+        let open = (0..360)
+            .map(|m| m as f64 * 60.0)
+            .find(|&t| window_open(&planets, t, STARTER))
+            .expect("a window within 6 hours");
+        let shut = (0..360)
+            .map(|m| m as f64 * 60.0)
+            .find(|&t| !window_open(&planets, t, STARTER))
+            .expect("windows close");
+        let w = crate::factory::PAD_WATER;
+        assert_eq!(auto_waits_for(&planets, open, STARTER, &full(w)), None);
+        let mut half = full(w);
+        half.take(Item::Titanium, 4_000.0);
+        assert!(
+            auto_waits_for(&planets, open, STARTER, &half)
+                .unwrap()
+                .contains("full")
+        );
+        assert!(
+            auto_waits_for(&planets, shut, STARTER, &full(w))
+                .unwrap()
+                .contains("window")
+        );
+        assert!(
+            auto_waits_for(&planets, open, STARTER, &full(10.0))
+                .unwrap()
+                .contains("water")
+        );
+        // The water a pad keeps room for covers a crewed full load in any
+        // window, both ways.
+        for from in [STARTER, DARK_MOON] {
+            for m in 0..360 {
+                let t = m as f64 * 60.0;
+                if window_open(&planets, t, from) {
+                    let dv = delta_v(&planets, t, from, destination(from));
+                    assert!(burn(dv, DRY_MASS, crate::factory::PAD_HOLD) < w);
+                }
+            }
+        }
     }
 
     #[test]

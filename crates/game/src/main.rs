@@ -457,6 +457,30 @@ fn test_actions(
     mut pad: Local<Option<(Entity, flow::NodeId)>>,
 ) {
     let test = std::env::var("MEGA_TEST").unwrap_or_default();
+    if test == "auto" {
+        // A full automatic pad beside the player: it ships when the window
+        // opens.
+        *frame += 1;
+        let Ok(p) = players.single() else { return };
+        if *frame == 20 {
+            let at = p.pos + p.forward * 7.0;
+            let (e, node) = factory::spawn_machine(
+                &mut commands,
+                &mut fac,
+                &planet,
+                planet.here,
+                factory::MachineKind::Pad,
+                at,
+            );
+            if let Some(n) = fac.node_mut(node) {
+                n.input.add(flow::Item::Water, factory::PAD_WATER);
+                n.input
+                    .add(flow::Item::Titanium, factory::PAD_HOLD - factory::PAD_WATER);
+            }
+            commands.entity(e).insert(travel::AutoLaunch::default());
+        }
+        return;
+    }
     if test == "travel" {
         // A full launch pad beside the player, then fly.
         *frame += 1;
