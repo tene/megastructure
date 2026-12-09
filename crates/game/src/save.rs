@@ -20,7 +20,7 @@ use crate::net::{GameState, TeamStats, is_authority};
 use crate::player::{Inventory, Player, Tool};
 use crate::progress::Progress;
 use crate::swarm::{ColonyState, NextExcavation, view_of};
-use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp};
+use crate::terrain::{BodyId, OnBody, PlanetRes, STARTER, TerrainEdited, TerrainLog, TerrainOp};
 use bevy::app::AppExit;
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -89,7 +89,8 @@ impl SaveSlot {
 pub struct SaveFile {
     pub version: u32,
     pub seed: u32,
-    pub ops: Vec<TerrainOp>,
+    /// Terrain edits and the bodies they were on.
+    pub ops: Vec<LoggedOp>,
     pub clock: f64,
     pub inventory: Vec<f64>,
     pub tailings: f64,
@@ -102,9 +103,29 @@ pub struct SaveFile {
     pub player: Option<SavedPlayer>,
 }
 
+/// A terrain edit in a save. Saves from before there were two moons list
+/// bare edits, all on the starter moon.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum LoggedOp {
+    On(BodyId, TerrainOp),
+    Starter(TerrainOp),
+}
+
+impl LoggedOp {
+    fn parts(self) -> (BodyId, TerrainOp) {
+        match self {
+            LoggedOp::On(b, op) => (b, op),
+            LoggedOp::Starter(op) => (STARTER, op),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedMachine {
     pub kind: MachineKind,
+    #[serde(default)]
+    pub body: BodyId,
     pub pos: [f32; 3],
     /// What it holds, by index into [`Item::ALL`].
     pub input: Vec<(u8, f64)>,
@@ -136,6 +157,8 @@ pub struct SavedColony {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedPlayer {
+    #[serde(default)]
+    pub body: BodyId,
     pub pos: [f32; 3],
     pub forward: [f32; 3],
     pub pitch: f32,
@@ -244,6 +267,7 @@ type MachineRow<'a> = (
     &'a Node,
     Option<&'a Drill>,
     Option<&'a ColonyState>,
+    Option<&'a OnBody>,
 );
 
 #[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
@@ -310,11 +334,12 @@ fn snapshot(
 ) -> SaveFile {
     let mut index = std::collections::HashMap::new();
     let mut saved = Vec::new();
-    for (e, m, placed, node, drill, colony) in machines {
+    for (e, m, placed, node, drill, colony, body) in machines {
         let n = factory.node(node.0);
         index.insert(e, saved.len());
         saved.push(SavedMachine {
             kind: m.kind,
+            body: body.map_or(STARTER, |b| b.0),
             pos: placed.pos,
             input: n.map(|n| stock_out(&n.input)).unwrap_or_default(),
             output: n.map(|n| stock_out(&n.output)).unwrap_or_default(),
@@ -347,8 +372,8 @@ fn snapshot(
         .collect();
     SaveFile {
         version: VERSION,
-        seed: planet.spec.seed,
-        ops: log.ops.clone(),
+        seed: planet.seed(),
+        ops: log.ops.iter().map(|&(b, op)| LoggedOp::On(b, op)).collect(),
         clock: sun.t,
         inventory: inventory.0.0.to_vec(),
         tailings: stats.tailings,
@@ -358,6 +383,7 @@ fn snapshot(
         machines: saved,
         conveyors,
         player: player.map(|p| SavedPlayer {
+            body: planet.here,
             pos: p.pos.into(),
             forward: p.forward.into(),
             pitch: p.pitch,
@@ -432,16 +458,27 @@ fn load(
     let save = &pending.0;
     let started = std::time::Instant::now();
     log.ops.clear();
-    for &op in &save.ops {
-        log.push(op);
+    for op in &save.ops {
+        let (body, op) = op.parts();
+        if (body as usize) < planet.bodies.len() {
+            log.record(body, op);
+        }
     }
-    for op in &log.ops {
-        op.apply(&mut planet);
+    for &(body, op) in &log.ops {
+        op.apply(planet.body_mut(body));
     }
-    edited.write(TerrainEdited {
-        dir: DVec3::Y,
-        angle: std::f64::consts::PI,
-    });
+    if let Some(p) = &save.player
+        && (p.body as usize) < planet.bodies.len()
+    {
+        planet.here = p.body;
+    }
+    for body in 0..planet.bodies.len() as BodyId {
+        edited.write(TerrainEdited {
+            body,
+            dir: DVec3::Y,
+            angle: std::f64::consts::PI,
+        });
+    }
     sun.t = save.clock;
     for (i, kg) in save.inventory.iter().enumerate() {
         if let Some(v) = inventory.0.0.get_mut(i) {
@@ -455,10 +492,16 @@ fn load(
 
     let mut entities = Vec::new();
     for m in &save.machines {
+        let body = if (m.body as usize) < planet.bodies.len() {
+            m.body
+        } else {
+            STARTER
+        };
         let (e, node) = spawn_machine(
             &mut commands,
             &mut factory,
             &planet,
+            body,
             m.kind,
             Vec3::from(m.pos),
         );
@@ -507,7 +550,7 @@ fn load(
             continue;
         };
         if let Some(edge) = factory.connect(na, nb, crate::factory::CONVEYOR_CAPACITY) {
-            spawn_conveyor(&mut commands, edge, ea, eb);
+            spawn_conveyor(&mut commands, edge, save.machines[a].body, ea, eb);
         }
     }
     if let (Some(p), Ok(mut player)) = (&save.player, player.single_mut()) {
@@ -536,12 +579,15 @@ mod tests {
         let save = SaveFile {
             version: VERSION,
             seed: 7,
-            ops: vec![TerrainOp::Excavate {
-                id: 0,
-                centre: [0.0, 1.0, 0.0],
-                radius: 20.0,
-                floor: 900.0,
-            }],
+            ops: vec![LoggedOp::On(
+                1,
+                TerrainOp::Excavate {
+                    id: 0,
+                    centre: [0.0, 1.0, 0.0],
+                    radius: 20.0,
+                    floor: 900.0,
+                },
+            )],
             clock: 123.5,
             inventory: vec![1.0, 2.0],
             tailings: 3.0,
@@ -554,6 +600,7 @@ mod tests {
             next_excavation: 1,
             machines: vec![SavedMachine {
                 kind: MachineKind::Assembler,
+                body: 1,
                 pos: [0.0, 1000.0, 0.0],
                 input: vec![(3, 12.5)],
                 output: vec![],
@@ -569,5 +616,23 @@ mod tests {
         save.write(&path).unwrap();
         assert_eq!(SaveFile::read(&path).unwrap(), save);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Saves from before the second moon list bare edits and no bodies:
+    /// everything is on the starter moon.
+    #[test]
+    fn old_saves_are_on_the_starter_moon() {
+        let old = r#"{"version":1,"seed":7,"ops":[{"Dig":{"centre":[0,1000,0],"radius":3,"depth":1}}],
+            "clock":0,"inventory":[],"tailings":0,"progress":{"reached":0,"paid":[0,0,0,0],"launched":0,"launch_rate":0},
+            "battery":0,"next_excavation":0,
+            "machines":[{"kind":"Drill","pos":[0,1000,0],"input":[],"output":[],"recipe":null,"drill":null,"colony":null}],
+            "conveyors":[],"player":{"pos":[0,1001,0],"forward":[1,0,0],"pitch":0,"flying":false}}"#;
+        let save: SaveFile = serde_json::from_str(old).unwrap();
+        assert!(matches!(
+            save.ops[0].parts(),
+            (STARTER, TerrainOp::Dig { .. })
+        ));
+        assert_eq!(save.machines[0].body, STARTER);
+        assert_eq!(save.player.unwrap().body, STARTER);
     }
 }

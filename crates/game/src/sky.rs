@@ -15,9 +15,9 @@
 use crate::net::GameState;
 use crate::player::Player;
 use crate::progress::Progress;
-use crate::terrain::PlanetRes;
+use crate::terrain::{BodyId, PlanetRes};
 use bevy::light::NotShadowCaster;
-use bevy::math::{DQuat, DVec3};
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use orbit::{Body, Orbit, Spin, System};
 use serde::{Deserialize, Serialize};
@@ -42,10 +42,20 @@ pub const MONTH: f64 = 3.0 * 3600.0;
 pub const STAR: usize = 0;
 pub const GIANT: usize = 1;
 pub const MOON: usize = 2;
+pub const DARK_MOON: usize = 3;
+/// How many bodies the sky has.
+const BODIES: usize = 4;
+
+/// The sky's index for a walkable body.
+pub fn sky_index(body: BodyId) -> usize {
+    MOON + body as usize
+}
 /// How far away the star is drawn; inside the camera's far plane.
 const SKY_DISTANCE: f32 = 15_000.0;
-/// The giant is drawn nearer, so it passes in front of the star.
-const GIANT_DISTANCE: f32 = 12_000.0;
+/// Planets and moons are drawn nearer than the star (so they pass in
+/// front of it), nearer ones nearer still, between these distances.
+const NEAR_DRAW: f32 = 8_000.0;
+const FAR_DRAW: f32 = 13_000.0;
 /// Collectors drawn when the whole core has been launched.
 const COLLECTORS: usize = 900;
 /// Orbits the collectors are spread over, each tilted differently.
@@ -79,6 +89,17 @@ fn build_system() -> System {
         m0: PI,
         ..Orbit::with_period(giant_mu, MONTH)
     };
+    // The dark moon: further out, so slower (Kepler's third law), with
+    // its own spin.
+    let dark_orbit = Orbit {
+        a: 140_000.0,
+        e: 0.03,
+        i: 0.05,
+        node: 2.0,
+        periapsis: 0.7,
+        m0: 0.0,
+        mu: giant_mu,
+    };
     let mut sys = System {
         bodies: vec![
             Body {
@@ -103,6 +124,13 @@ fn build_system() -> System {
                 // The pole leans toward where the star is at time zero:
                 // midsummer in the north.
                 spin: Spin::tilted(MOON_SPIN, MOON_TILT, PI),
+            },
+            Body {
+                name: "the dark moon",
+                radius: 700.0,
+                mu: orbit::G * 4.0e12,
+                orbit: Some((GIANT, dark_orbit)),
+                spin: Spin::tilted(17.0 * 60.0, 0.14, 2.5),
             },
         ],
     };
@@ -139,8 +167,9 @@ struct StarDisc {
     scale: f32,
 }
 
+/// A planet or moon in the sky: its index in [`system`].
 #[derive(Component)]
-struct GiantDisc;
+struct Disc(usize);
 
 /// One collector: its ring and its place along it.
 #[derive(Component)]
@@ -150,33 +179,38 @@ struct Collector {
     phase: f32,
 }
 
-/// Which way the moon faces at time `t`: turns the moon's own frame into
-/// the star's (inertial) frame.
-pub fn moon_frame(t: f64) -> DQuat {
-    system().bodies[MOON].spin.orientation(t)
-}
-
-/// Direction to the sun at time `t`, in the moon's frame.
+/// Direction to the sun at time `t`, in the starter moon's frame.
 pub fn sun_dir_at(t: f64) -> Vec3 {
     system().seen_from(MOON, STAR, t).normalize().as_vec3()
 }
 
-/// The world clock (seconds of game time) and the sky it gives.
+/// Another body in the sky: which, its direction (inertial frame), its
+/// angular radius and how far off it is, m.
+#[derive(Clone, Copy, Debug, Default)]
+struct InSky {
+    index: usize,
+    dir: Vec3,
+    radius: f32,
+    distance: f64,
+}
+
+/// The world clock (seconds of game time) and the sky it gives on one body.
 #[derive(Resource, Clone, Copy)]
 pub struct Sun {
     pub t: f64,
-    /// Direction to the sun, in the moon's frame.
+    /// The body this is the sky of.
+    pub body: BodyId,
+    /// Direction to the sun, in the body's frame.
     pub dir: Vec3,
     /// How much of the sun's disc is showing: below 1 in an eclipse.
     pub light: f32,
-    /// Directions to the star and the giant in the inertial frame, and
-    /// their angular radii.
+    /// Direction to the star in the inertial frame, and its angular radius.
     star: Vec3,
     star_radius: f32,
-    giant: Vec3,
-    giant_radius: f32,
-    /// Turns the inertial frame into the moon's.
-    to_moon: Quat,
+    /// The planets and moons other than this one.
+    others: [InSky; BODIES - 2],
+    /// Turns the inertial frame into the body's.
+    to_body: Quat,
 }
 
 impl Sun {
@@ -186,30 +220,58 @@ impl Sun {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0.0);
-        Self::at(t)
+        Self::at(t, crate::terrain::STARTER)
     }
 
-    /// The sky at time `t`.
-    pub fn at(t: f64) -> Self {
+    /// The sky on `body` at time `t`.
+    pub fn at(t: f64, body: BodyId) -> Self {
         let sys = system();
-        let here = sys.position(MOON, t);
+        let me = sky_index(body);
+        let here = sys.position(me, t);
         let to_star = sys.position(STAR, t) - here;
-        let to_giant = sys.position(GIANT, t) - here;
         let star_radius = (sys.bodies[STAR].radius / to_star.length()).asin();
-        let giant_radius = (sys.bodies[GIANT].radius / to_giant.length()).asin();
-        let apart = to_star.angle_between(to_giant);
-        let light = orbit::visible_fraction(star_radius, giant_radius, apart);
-        let to_moon = moon_frame(t).inverse();
+        let mut others = [InSky::default(); BODIES - 2];
+        let mut light = 1.0f64;
+        let mut k = 0;
+        for index in 0..BODIES {
+            if index == STAR || index == me {
+                continue;
+            }
+            let d = sys.position(index, t) - here;
+            let radius = (sys.bodies[index].radius / d.length()).asin();
+            let covered = orbit::visible_fraction(star_radius, radius, to_star.angle_between(d));
+            light = light.min(covered);
+            others[k] = InSky {
+                index,
+                dir: d.normalize().as_vec3(),
+                radius: radius as f32,
+                distance: d.length(),
+            };
+            k += 1;
+        }
+        let to_body = sys.bodies[me].spin.orientation(t).inverse();
         Self {
             t,
-            dir: (to_moon * to_star.normalize()).as_vec3(),
+            body,
+            dir: (to_body * to_star.normalize()).as_vec3(),
             light: light as f32,
             star: to_star.normalize().as_vec3(),
             star_radius: star_radius as f32,
-            giant: to_giant.normalize().as_vec3(),
-            giant_radius: giant_radius as f32,
-            to_moon: to_moon.as_quat(),
+            others,
+            to_body: to_body.as_quat(),
         }
+    }
+
+    /// What is eclipsing the sun, if anything.
+    pub fn eclipser(&self) -> Option<&'static str> {
+        if self.light >= 1.0 {
+            return None;
+        }
+        self.others
+            .iter()
+            .filter(|o| o.dir.angle_between(self.star) < o.radius + self.star_radius)
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            .map(|o| system().bodies[o.index].name)
     }
 
     /// Hours on a 24-hour clock face, 12 at local noon at `up`.
@@ -226,6 +288,7 @@ impl Sun {
 /// midsummer in the north, and the south has the opposite season.
 pub fn season(t: f64, up: Vec3) -> &'static str {
     let o = system().bodies[GIANT].orbit.expect("the giant orbits").1;
+    // (Both moons go round the star with the giant, so share its year.)
     let mut f = (t / o.period()).rem_euclid(1.0);
     if up.y < 0.0 {
         f = (f + 0.5).rem_euclid(1.0);
@@ -244,6 +307,7 @@ pub struct WorldClock {
 fn tick_clock(
     time: Res<Time>,
     role: Res<crate::net::Role>,
+    planet: Option<Res<PlanetRes>>,
     mut sun: ResMut<Sun>,
     mut clock: Query<&mut WorldClock>,
 ) {
@@ -257,7 +321,7 @@ fn tick_clock(
             c.t = t;
         }
     }
-    *sun = Sun::at(t);
+    *sun = Sun::at(t, planet.map_or(sun.body, |p| p.here));
 }
 
 /// Daylight on the moon at full sun.
@@ -300,6 +364,14 @@ fn spawn_sky(
     });
     let ball = meshes.add(Sphere::new(1.0).mesh().uv(48, 24));
     let fine_ball = meshes.add(Sphere::new(1.0).mesh().uv(96, 64));
+    let mut rock = |grey: f32| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(grey, grey * 0.97, grey * 0.93),
+            perceptual_roughness: 1.0,
+            reflectance: 0.05,
+            ..default()
+        })
+    };
     let chip = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     commands
         .spawn((Sky, Transform::default(), Visibility::default()))
@@ -317,11 +389,19 @@ fn spawn_sky(
                 NotShadowCaster,
             ));
             c.spawn((
-                GiantDisc,
-                Mesh3d(fine_ball),
+                Disc(GIANT),
+                Mesh3d(fine_ball.clone()),
                 MeshMaterial3d(giant),
                 NotShadowCaster,
             ));
+            for (index, grey) in [(MOON, 0.62), (DARK_MOON, 0.26)] {
+                c.spawn((
+                    Disc(index),
+                    Mesh3d(fine_ball.clone()),
+                    MeshMaterial3d(rock(grey)),
+                    NotShadowCaster,
+                ));
+            }
             for index in 0..COLLECTORS {
                 c.spawn((
                     Collector {
@@ -379,34 +459,35 @@ fn giant_bands() -> Image {
 fn follow_camera(
     sun: Res<Sun>,
     players: Query<&Transform, (With<Player>, Without<Sky>)>,
-    mut sky: Query<&mut Transform, (With<Sky>, Without<StarDisc>, Without<GiantDisc>)>,
-    mut star: Query<
-        (&StarDisc, &mut Transform),
-        (Without<Sky>, Without<GiantDisc>, Without<Player>),
-    >,
-    mut giant: Query<
-        &mut Transform,
-        (
-            With<GiantDisc>,
-            Without<Sky>,
-            Without<StarDisc>,
-            Without<Player>,
-        ),
+    mut sky: Query<&mut Transform, (With<Sky>, Without<StarDisc>, Without<Disc>)>,
+    mut star: Query<(&StarDisc, &mut Transform), (Without<Sky>, Without<Disc>, Without<Player>)>,
+    mut discs: Query<
+        (&Disc, &mut Transform, &mut Visibility),
+        (With<Disc>, Without<Sky>, Without<StarDisc>, Without<Player>),
     >,
 ) {
     let (Ok(cam), Ok(mut sky)) = (players.single(), sky.single_mut()) else {
         return;
     };
     sky.translation = cam.translation;
-    sky.rotation = sun.to_moon;
+    sky.rotation = sun.to_body;
     for (disc, mut tf) in &mut star {
         tf.translation = sun.star * SKY_DISTANCE;
         tf.scale = Vec3::splat(SKY_DISTANCE * sun.star_radius.tan() * disc.scale);
     }
-    if let Ok(mut tf) = giant.single_mut() {
-        tf.translation = sun.giant * GIANT_DISTANCE;
-        tf.scale = Vec3::splat(GIANT_DISTANCE * sun.giant_radius.tan());
-        tf.rotation = system().bodies[GIANT].spin.orientation(sun.t).as_quat();
+    for (disc, mut tf, mut vis) in &mut discs {
+        let Some(o) = sun.others.iter().find(|o| o.index == disc.0) else {
+            // The body we're standing on.
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        vis.set_if_neq(Visibility::Inherited);
+        // Nearer bodies are drawn nearer, so they pass in front.
+        let f = ((o.distance / 30_000.0).ln() / (10_000_000.0f64 / 30_000.0).ln()).clamp(0.0, 1.0);
+        let draw = NEAR_DRAW + (FAR_DRAW - NEAR_DRAW) * f as f32;
+        tf.translation = o.dir * draw;
+        tf.scale = Vec3::splat(draw * o.radius.tan());
+        tf.rotation = system().bodies[o.index].spin.orientation(sun.t).as_quat();
     }
 }
 
@@ -472,7 +553,7 @@ mod tests {
     fn a_new_game_starts_with_the_sun_at_sun_dir() {
         let a = sun_dir_at(0.0);
         assert!(a.distance(SUN_DIR.normalize()) < 0.02, "{a}");
-        assert_eq!(Sun::at(0.0).light, 1.0);
+        assert_eq!(Sun::at(0.0, 0).light, 1.0);
     }
 
     #[test]
@@ -489,7 +570,7 @@ mod tests {
         // orbit round the giant make real days run a little long or short.
         assert!(sun_dir_at(day).distance(a) < 0.08);
         // Noon where the sun is overhead, midnight opposite.
-        let sun = Sun::at(0.0);
+        let sun = Sun::at(0.0, 0);
         let flat = flat(a);
         assert!((sun.local_hour(flat) - 12.0).abs() < 0.01);
         let midnight = sun.local_hour(-flat);
@@ -512,7 +593,7 @@ mod tests {
         let mut dark = 0.0;
         let mut t = 0.0;
         while t < MONTH {
-            let l = Sun::at(t).light;
+            let l = Sun::at(t, 0).light;
             darkest = darkest.min(l);
             dark += (1.0 - l) as f64 * 10.0;
             t += 10.0;

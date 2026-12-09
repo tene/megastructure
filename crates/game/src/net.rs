@@ -18,7 +18,7 @@ pub mod discovery;
 
 use crate::factory::{Conveyor, ConveyorFlow, Machine, MachineKind, MachineStatus, Placed};
 use crate::player::{Player, Tool};
-use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, apply_and_mark};
+use crate::terrain::{BodyId, PlanetRes, TerrainEdited, TerrainLog, TerrainOp, apply_and_mark};
 use bevy::ecs::entity::MapEntities;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -31,7 +31,6 @@ use bevy_replicon_renet::{
     },
     renet::ConnectionConfig,
 };
-use planet::{Planet, PlanetSpec};
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Mutex;
@@ -135,6 +134,8 @@ pub struct Avatar {
     pub pos: [f32; 3],
     /// Look direction.
     pub look: [f32; 3],
+    /// Which body they're on.
+    pub body: BodyId,
 }
 
 /// What the team has dug up together. One replicated entity has this.
@@ -152,6 +153,7 @@ struct Pose {
     id: u64,
     pos: [f32; 3],
     look: [f32; 3],
+    body: BodyId,
 }
 
 /// Dig (or dump rubble) where a player is pointing.
@@ -160,6 +162,7 @@ pub struct DigRequest {
     pub target: [f32; 3],
     pub radius: f32,
     pub dump: bool,
+    pub body: crate::terrain::BodyId,
 }
 
 /// Build a machine.
@@ -167,6 +170,7 @@ pub struct DigRequest {
 pub struct BuildRequest {
     pub kind: MachineKind,
     pub point: [f32; 3],
+    pub body: crate::terrain::BodyId,
 }
 
 /// Run a conveyor between two machines.
@@ -201,7 +205,7 @@ pub struct ActionResult(pub String);
 #[derive(Message, Serialize, Deserialize, Clone, Debug)]
 enum TerrainSync {
     Welcome { seed: u32 },
-    Ops(Vec<TerrainOp>),
+    Ops(Vec<(BodyId, TerrainOp)>),
 }
 
 /// The host's bookkeeping of who has the world.
@@ -211,8 +215,6 @@ struct Peers {
     synced: Vec<Entity>,
     /// Connected, waiting for the world.
     waiting: Vec<Entity>,
-    /// How much of the terrain log the synced players have.
-    sent: usize,
     /// Avatar entity for each connected player.
     avatars: HashMap<Entity, Entity>,
 }
@@ -267,7 +269,7 @@ impl Plugin for NetPlugin {
                 };
                 app.insert_resource(role)
                     .insert_resource(LocalId(0))
-                    .insert_resource(PlanetRes(Planet::new(PlanetSpec::starter_moon(seed))))
+                    .insert_resource(PlanetRes::new(seed))
                     .insert_state(GameState::Playing)
                     .add_systems(Startup, start_host)
                     .add_systems(OnEnter(GameState::Playing), spawn_shared);
@@ -557,7 +559,7 @@ fn on_client_left(
 /// Host: sends new terrain edits to everyone, and the whole world to
 /// players who just joined.
 fn send_terrain(
-    log: Res<TerrainLog>,
+    mut log: ResMut<TerrainLog>,
     planet: Res<PlanetRes>,
     mut peers: ResMut<Peers>,
     mut out: MessageWriter<ToClients<TerrainSync>>,
@@ -565,7 +567,10 @@ fn send_terrain(
     const CHUNK: usize = 2048;
     let to = |c: Entity| SendTargets::Single(ClientId::Client(c));
     let peers = &mut *peers;
-    let new = &log.ops[peers.sent.min(log.ops.len())..];
+    // Edits since last time, as they happened, to the players who have the
+    // rest. (The log itself folds a pit's steps together, so its length
+    // doesn't say what's new.)
+    let new = std::mem::take(&mut log.unsent);
     if !new.is_empty() {
         for &c in &peers.synced {
             for chunk in new.chunks(CHUNK) {
@@ -576,7 +581,6 @@ fn send_terrain(
             }
         }
     }
-    peers.sent = log.ops.len();
     for c in peers.waiting.drain(..) {
         info!(
             "sending the world ({} edits) to a new player",
@@ -585,7 +589,7 @@ fn send_terrain(
         out.write(ToClients {
             targets: to(c),
             message: TerrainSync::Welcome {
-                seed: planet.spec.seed,
+                seed: planet.seed(),
             },
         });
         for chunk in log.ops.chunks(CHUNK) {
@@ -607,32 +611,37 @@ fn receive_terrain(
     mut next: ResMut<NextState<GameState>>,
     mut status: ResMut<NetStatus>,
 ) {
-    let mut fresh: Option<Planet> = None;
+    let mut fresh: Option<PlanetRes> = None;
     for m in msgs.read() {
         match m {
             TerrainSync::Welcome { seed } => {
-                fresh = Some(Planet::new(PlanetSpec::starter_moon(*seed)));
+                fresh = Some(PlanetRes::new(*seed));
             }
             TerrainSync::Ops(ops) => {
-                for op in ops {
+                for &(body, op) in ops {
                     if let Some(p) = fresh.as_mut() {
-                        op.apply(p);
-                    } else if let Some(p) = planet.as_mut() {
-                        apply_and_mark(p, &mut edited, *op);
+                        if (body as usize) < p.bodies.len() {
+                            op.apply(p.body_mut(body));
+                        }
+                    } else if let Some(p) = planet.as_mut()
+                        && (body as usize) < p.bodies.len()
+                    {
+                        apply_and_mark(p, body, &mut edited, op);
                     }
                 }
             }
         }
     }
-    if let Some(p) = fresh {
-        if planet.is_none() {
+    if let Some(mut p) = fresh {
+        if let Some(old) = planet {
+            // A second welcome (reconnecting) replaces the world.
+            p.here = old.here;
+            commands.insert_resource(p);
+        } else {
             info!("world received");
             status.0 = status.0.replace("loading the world...", "playing");
-            commands.insert_resource(PlanetRes(p));
+            commands.insert_resource(p);
             next.set(GameState::Playing);
-        } else {
-            // A second welcome (reconnecting) replaces the world.
-            commands.insert_resource(PlanetRes(p));
         }
     }
 }
@@ -648,6 +657,7 @@ fn send_pose(
     mut timer: Local<f32>,
     id: Res<LocalId>,
     players: Query<&Player>,
+    planet: Option<Res<PlanetRes>>,
     mut out: MessageWriter<Pose>,
 ) {
     *timer -= time.delta_secs();
@@ -655,11 +665,12 @@ fn send_pose(
         return;
     }
     *timer = 1.0 / POSE_HZ;
-    if let Ok(p) = players.single() {
+    if let (Ok(p), Some(planet)) = (players.single(), planet) {
         out.write(Pose {
             id: id.0,
             pos: p.pos.into(),
             look: p.look_dir().into(),
+            body: planet.here,
         });
     }
 }
@@ -677,6 +688,7 @@ fn receive_poses(
             id: pose.id,
             pos: pose.pos,
             look: pose.look,
+            body: pose.body,
         };
         let existing = match pose.client_id {
             ClientId::Server => *host_avatar,
@@ -770,9 +782,20 @@ fn avatar_transform(a: &Avatar) -> Transform {
 
 /// Glides avatars toward their latest position, so they move smoothly
 /// between updates.
-fn move_avatars(time: Res<Time>, mut avatars: Query<(&Avatar, &mut Transform), With<AvatarBody>>) {
+fn move_avatars(
+    time: Res<Time>,
+    planet: Option<Res<PlanetRes>>,
+    mut avatars: Query<(&Avatar, &mut Transform, &mut Visibility), With<AvatarBody>>,
+) {
     let k = 1.0 - (-time.delta_secs() * 15.0).exp();
-    for (a, mut tf) in &mut avatars {
+    let here = planet.map_or(0, |p| p.here);
+    for (a, mut tf, mut vis) in &mut avatars {
+        // Players on another body aren't drawn here.
+        vis.set_if_neq(if a.body == here {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
         let target = avatar_transform(a);
         if tf.translation.distance(target.translation) > 20.0 {
             *tf = target;

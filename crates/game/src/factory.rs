@@ -8,7 +8,9 @@ use crate::net::{
 use crate::palette;
 use crate::player::{Player, Tool, ToolMode};
 use crate::progress::Progress;
-use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
+use crate::terrain::{
+    BodyId, OnBody, PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain,
+};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_replicon::prelude::*;
@@ -22,6 +24,8 @@ use std::fmt::Write;
 const FACTORY_HZ: f64 = 20.0;
 /// Conveyor capacity, kg/s.
 pub const CONVEYOR_CAPACITY: f64 = 600.0;
+/// Water a launch pad's tank holds, kg.
+pub const PAD_TANK: f64 = 4_000.0;
 /// A drill digs one step this often, seconds.
 const DRILL_INTERVAL: f32 = 1.0;
 const DRILL_RADIUS: f32 = 2.0;
@@ -66,13 +70,15 @@ impl Plugin for FactoryPlugin {
                 (
                     dress_machines,
                     dress_conveyors,
+                    show_this_body,
                     follow_placed,
                     (hover, build_input, draw_previews).run_if(playing),
                     draw_conveyor_flow,
                     draw_launches,
                     track_sun,
                 )
-                    .chain(),
+                    .chain()
+                    .run_if(resource_exists::<PlanetRes>),
             );
     }
 }
@@ -114,6 +120,9 @@ pub enum MachineKind {
     Solar,
     /// Iron-air batteries: store power by day for the night.
     Battery,
+    /// A rocket pad: belt water in for propellant, then fly to the other
+    /// moon.
+    Pad,
 }
 
 impl MachineKind {
@@ -128,6 +137,7 @@ impl MachineKind {
             MachineKind::Loop => "Launch loop",
             MachineKind::Solar => "Solar array",
             MachineKind::Battery => "Battery bank",
+            MachineKind::Pad => "Launch pad",
         }
     }
 
@@ -143,6 +153,7 @@ impl MachineKind {
             MachineKind::Loop => '9',
             MachineKind::Solar => 'P',
             MachineKind::Battery => 'B',
+            MachineKind::Pad => 'L',
         }
     }
 }
@@ -228,7 +239,7 @@ struct Dressed;
 
 #[derive(Resource)]
 pub struct MachineAssets {
-    mats: [Handle<StandardMaterial>; 8],
+    mats: [Handle<StandardMaterial>; 9],
     cube: Handle<Mesh>,
     cylinder: Handle<Mesh>,
 }
@@ -262,6 +273,7 @@ fn setup_assets(
                 metallic: 0.3,
                 ..default()
             }), // solar blue
+            materials.add(mat(Color::srgb(0.92, 0.92, 0.9))),  // rocket white
         ],
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         cylinder: meshes.add(Cylinder::new(0.5, 1.0)),
@@ -285,12 +297,12 @@ fn run_drills(
     mut log: ResMut<TerrainLog>,
     mut factory: ResMut<FactoryRes>,
     mut stats: ResMut<FactoryStats>,
-    mut drills: Query<(&Node, &mut Drill)>,
+    mut drills: Query<(&Node, &mut Drill, &OnBody)>,
     mut edited: MessageWriter<TerrainEdited>,
     grid: Res<crate::power::Grid>,
 ) {
     let dt = time.delta_secs() * grid.speed as f32;
-    for (node, mut d) in &mut drills {
+    for (node, mut d, body) in &mut drills {
         d.timer -= dt;
         if d.timer > 0.0 {
             continue;
@@ -300,7 +312,7 @@ fn run_drills(
             d.status = "Hopper full";
             continue;
         }
-        let ground = planet.height_at_dir(d.dir.as_dvec3());
+        let ground = planet.body(body.0).height_at_dir(d.dir.as_dvec3());
         if d.built_at - ground >= DRILL_MAX_DEPTH {
             d.status = "At maximum depth";
             continue;
@@ -310,7 +322,7 @@ fn run_drills(
             radius: DRILL_RADIUS,
             depth: DRILL_STEP,
         };
-        let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
+        let r = edit_terrain(&mut planet, body.0, &mut log, &mut edited, op);
         if r.samples_changed == 0 {
             d.status = "Can't dig deeper";
             continue;
@@ -354,11 +366,12 @@ pub fn spawn_machine(
     commands: &mut Commands,
     factory: &mut Factory,
     planet: &PlanetRes,
+    body: BodyId,
     kind: MachineKind,
     point: Vec3,
 ) -> (Entity, NodeId) {
     let up = point.normalize();
-    let pos = up * planet.height_at_dir(up.as_dvec3());
+    let pos = up * planet.body(body).height_at_dir(up.as_dvec3());
     let node = match kind {
         MachineKind::Drill => factory.source(DRILL_HOPPER),
         MachineKind::Smelter => factory.smelter(),
@@ -368,6 +381,8 @@ pub fn spawn_machine(
         MachineKind::Hub => {
             factory.depot(&[Item::IronIngot, Item::Titanium], HUB_INPUT, HUB_HOPPER)
         }
+        // Water in, for propellant.
+        MachineKind::Pad => factory.depot(&[Item::Water], PAD_TANK, 0.0),
         // Launchers draw core metal from the team inventory, not belts.
         MachineKind::Driver | MachineKind::Loop | MachineKind::Solar | MachineKind::Battery => {
             factory.storage(0.0)
@@ -378,6 +393,7 @@ pub fn spawn_machine(
         Placed { pos: pos.into() },
         MachineStatus::default(),
         Node(node),
+        OnBody(body),
         Replicated,
     ));
     if kind == MachineKind::Drill {
@@ -394,13 +410,33 @@ pub fn spawn_machine(
 
 /// Host: adds a conveyor to the world. The edge must already be in the
 /// factory.
-pub fn spawn_conveyor(commands: &mut Commands, edge: EdgeId, from: Entity, to: Entity) {
+pub fn spawn_conveyor(
+    commands: &mut Commands,
+    edge: EdgeId,
+    body: BodyId,
+    from: Entity,
+    to: Entity,
+) {
     commands.spawn((
         Conveyor { from, to },
         ConveyorFlow::default(),
         ConveyorEdge(edge),
+        OnBody(body),
         Replicated,
     ));
+}
+
+/// Everyone: shows only what's on the body this player is on. Everything
+/// is placed relative to its own body's centre, so things on other bodies
+/// would otherwise appear here.
+pub fn show_this_body(planet: Res<PlanetRes>, mut things: Query<(&OnBody, &mut Visibility)>) {
+    for (b, mut v) in &mut things {
+        v.set_if_neq(if b.0 == planet.here {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 }
 
 /// Everyone: gives new machines their meshes.
@@ -449,6 +485,49 @@ fn dress_machines(
                         Vec3::new(1.6, 3.2, 1.6),
                         Vec3::new(1.4, 1.2, 1.4),
                     ));
+                });
+            }
+            MachineKind::Pad => {
+                e.with_children(|c| {
+                    // A round pad, a tank, and a squat rocket on four legs.
+                    c.spawn(part(
+                        &assets.cylinder,
+                        3,
+                        Vec3::new(0.0, 0.2, 0.0),
+                        Vec3::new(7.0, 0.4, 7.0),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        2,
+                        Vec3::new(3.0, 1.4, -2.6),
+                        Vec3::new(1.6, 2.4, 1.6),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        8,
+                        Vec3::new(0.0, 3.4, 0.0),
+                        Vec3::new(2.0, 5.0, 2.0),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        8,
+                        Vec3::new(0.0, 6.4, 0.0),
+                        Vec3::new(1.3, 1.0, 1.3),
+                    ));
+                    c.spawn(part(
+                        &assets.cylinder,
+                        0,
+                        Vec3::new(0.0, 7.1, 0.0),
+                        Vec3::new(0.6, 0.4, 0.6),
+                    ));
+                    for (x, z) in [(1.4, 0.0), (-1.4, 0.0), (0.0, 1.4), (0.0, -1.4)] {
+                        c.spawn(part(
+                            &assets.cube,
+                            3,
+                            Vec3::new(x, 1.2, z),
+                            Vec3::new(0.25, 2.0, 0.25),
+                        ));
+                    }
                 });
             }
             MachineKind::Assembler => {
@@ -687,13 +766,17 @@ fn dress_conveyors(
 
 /// Finds the machine the player is pointing at.
 fn pick_machine(
-    machines: &Query<(Entity, &Placed, &Machine)>,
+    machines: &Query<(Entity, &Placed, &Machine, &OnBody)>,
+    here: BodyId,
     eye: Vec3,
     dir: Vec3,
     reach: f32,
 ) -> Option<Entity> {
     let mut best: Option<(Entity, f32)> = None;
-    for (e, placed, _) in machines.iter() {
+    for (e, placed, _, body) in machines.iter() {
+        if body.0 != here {
+            continue;
+        }
         let p = placed.pos();
         let c = p + p.normalize() * 2.0;
         let along = (c - eye).dot(dir);
@@ -747,17 +830,25 @@ fn drill_forecast(planet: &PlanetRes, target: Vec3, out: &mut String) {
     }
 }
 
-fn fmt_kg(kg: f64) -> String {
+pub(crate) fn fmt_kg(kg: f64) -> String {
     crate::player::format_mass(kg)
 }
 
 /// Host: writes each machine's readout and each conveyor's load for
 /// everyone's HUD, a few times a second.
+#[allow(clippy::type_complexity)]
 fn publish_status(
     mut tick: Local<u32>,
     planet: Res<PlanetRes>,
     factory: Res<FactoryRes>,
-    mut machines: Query<(&Machine, &Placed, &Node, Option<&Drill>, &mut MachineStatus)>,
+    mut machines: Query<(
+        &Machine,
+        &Placed,
+        &Node,
+        Option<&Drill>,
+        &OnBody,
+        &mut MachineStatus,
+    )>,
     mut conveyors: Query<(&ConveyorEdge, &mut ConveyorFlow)>,
     sun: Res<crate::sky::Sun>,
 ) {
@@ -781,16 +872,20 @@ fn publish_status(
     if !(*tick).is_multiple_of(5) {
         return;
     }
-    for (m, placed, node, drill, mut status) in &mut machines {
+    let suns: Vec<crate::sky::Sun> = (0..crate::terrain::BODY_COUNT)
+        .map(|b| crate::sky::Sun::at(sun.t, b))
+        .collect();
+    for (m, placed, node, drill, body, mut status) in &mut machines {
         let mut s = String::new();
         machine_status(
             &mut s,
             m.kind,
             placed.pos(),
-            &sun,
+            &suns[body.0 as usize],
             node.0,
             drill,
             &planet,
+            body.0,
             &factory,
         );
         if status.0 != s {
@@ -807,13 +902,19 @@ fn machine_status(
     sun: &crate::sky::Sun,
     id: NodeId,
     drill: Option<&Drill>,
-    planet: &PlanetRes,
+    planets: &PlanetRes,
+    body: BodyId,
     factory: &Factory,
 ) {
     let Some(node) = factory.node(id) else {
         return;
     };
+    let planet = planets.body(body);
     match kind {
+        MachineKind::Pad => {
+            crate::travel::describe(planets, sun.t, body, node.input.get(Item::Water), s);
+            return;
+        }
         MachineKind::Hub => {
             let _ = writeln!(
                 s,
@@ -892,13 +993,14 @@ fn machine_status(
         MachineKind::Solar => {
             let out = crate::power::solar_output(pos, sun.dir) * sun.light as f64;
             let up = crate::power::solar_output(pos, sun.dir) > 0.0;
+            let eclipser = sun.eclipser().unwrap_or("something");
             let height = pos.normalize().dot(sun.dir).asin().to_degrees();
             let hour = sun.local_hour(pos.normalize());
             let clock = format!("{:02}:{:02}", hour as u32, (hour.fract() * 60.0) as u32);
             if up && sun.light < 1.0 {
                 let _ = writeln!(
                     s,
-                    "  Making {}: the giant is hiding {:.0}% of the sun (eclipse)",
+                    "  Making {}: {eclipser} is hiding {:.0}% of the sun (eclipse)",
                     crate::power::format_watts(out),
                     (1.0 - sun.light) * 100.0
                 );
@@ -949,7 +1051,7 @@ fn machine_status(
 fn hover(
     players: Query<&Player>,
     mut tool: ResMut<Tool>,
-    machines: Query<(Entity, &Placed, &Machine)>,
+    machines: Query<(Entity, &Placed, &Machine, &OnBody)>,
     statuses: Query<&MachineStatus>,
     colonies: Query<&crate::swarm::ColonyView>,
     planet: Res<PlanetRes>,
@@ -957,7 +1059,7 @@ fn hover(
 ) {
     let Ok(p) = players.single() else { return };
     let reach = if p.flying { 600.0 } else { 20.0 };
-    tool.hover_machine = pick_machine(&machines, p.eye(), p.look_dir(), reach);
+    tool.hover_machine = pick_machine(&machines, planet.here, p.eye(), p.look_dir(), reach);
     info.0.clear();
     if tool.mode == ToolMode::Build(MachineKind::Drill)
         && let Some(target) = tool.target
@@ -965,7 +1067,7 @@ fn hover(
         drill_forecast(&planet, target, &mut info.0);
     }
     let Some(e) = tool.hover_machine else { return };
-    let Ok((_, _, m)) = machines.get(e) else {
+    let Ok((_, _, m, _)) = machines.get(e) else {
         return;
     };
     let _ = writeln!(info.0, "{}  (X to remove)", m.kind.name());
@@ -978,6 +1080,7 @@ fn hover(
 }
 
 /// Turns clicks into requests to the host (which may be this game).
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn build_input(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -986,6 +1089,7 @@ fn build_input(
     mut tool: ResMut<Tool>,
     machines: Query<(Entity, &Placed, &Machine)>,
     progress: Query<&Progress>,
+    planet: Res<PlanetRes>,
 ) {
     if cursor
         .single()
@@ -1021,6 +1125,7 @@ fn build_input(
             commands.client_trigger(BuildRequest {
                 kind,
                 point: target.into(),
+                body: planet.here,
             });
         }
         ToolMode::Link => {
@@ -1052,13 +1157,18 @@ fn on_build(
     mut commands: Commands,
     mut factory: ResMut<FactoryRes>,
     planet: Option<Res<PlanetRes>>,
-    machines: Query<&Placed, With<Machine>>,
+    machines: Query<(&Placed, &OnBody), With<Machine>>,
     silos: Query<(&Machine, &Node)>,
     progress: Query<&Progress>,
 ) {
     let Some(planet) = planet else { return };
+    if req.body as usize >= planet.bodies.len() {
+        return;
+    }
     let target = Vec3::from(req.point);
-    let clear = machines.iter().all(|p| p.pos().distance(target) > 5.5);
+    let clear = machines
+        .iter()
+        .all(|(p, b)| b.0 != req.body || p.pos().distance(target) > 5.5);
     let unlocked = progress.single().is_ok_and(|p| p.unlocked(req.kind));
     let cost = crate::progress::build_cost(req.kind);
     let short = cost
@@ -1077,7 +1187,14 @@ fn on_build(
         for &(item, kg) in cost {
             crate::progress::take_from_silos(&mut factory, &silos, item, kg);
         }
-        spawn_machine(&mut commands, &mut factory, &planet, req.kind, target);
+        spawn_machine(
+            &mut commands,
+            &mut factory,
+            &planet,
+            req.body,
+            req.kind,
+            target,
+        );
         format!("Built {}", req.kind.name())
     } else {
         "Too close to another machine".into()
@@ -1129,14 +1246,18 @@ fn on_link(
     req: On<FromClient<LinkRequest>>,
     mut commands: Commands,
     mut factory: ResMut<FactoryRes>,
-    machines: Query<(&Machine, &Node)>,
+    machines: Query<(&Machine, &Node, &OnBody)>,
 ) {
-    let (Ok((ma, na)), Ok((mb, nb))) = (machines.get(req.from), machines.get(req.to)) else {
+    let (Ok((ma, na, ba)), Ok((mb, nb, bb))) = (machines.get(req.from), machines.get(req.to))
+    else {
         return;
     };
-    let text = match factory.connect(na.0, nb.0, CONVEYOR_CAPACITY) {
+    let text = match (ba == bb)
+        .then(|| factory.connect(na.0, nb.0, CONVEYOR_CAPACITY))
+        .flatten()
+    {
         Some(edge) => {
-            spawn_conveyor(&mut commands, edge, req.from, req.to);
+            spawn_conveyor(&mut commands, edge, ba.0, req.from, req.to);
             format!("Conveyor {} -> {}", ma.kind.name(), mb.kind.name())
         }
         None => "Can't connect those".into(),
@@ -1215,8 +1336,9 @@ fn draw_previews(
 fn draw_conveyor_flow(
     time: Res<Time>,
     mut phase: Local<f64>,
-    conveyors: Query<(&Conveyor, &ConveyorFlow)>,
+    conveyors: Query<(&Conveyor, &ConveyorFlow, &OnBody)>,
     machines: Query<&Placed>,
+    planet: Res<PlanetRes>,
     mut gizmos: Gizmos<FlowGizmos>,
 ) {
     const SPEED: f64 = 3.0;
@@ -1224,7 +1346,10 @@ fn draw_conveyor_flow(
     *phase += time.delta_secs_f64() * SPEED;
     let offset = phase.rem_euclid(SPACING);
     let first_slot = (*phase / SPACING).floor() as i64;
-    for (c, flow) in &conveyors {
+    for (c, flow, body) in &conveyors {
+        if body.0 != planet.here {
+            continue;
+        }
         let fill = (flow.rate as f64 / CONVEYOR_CAPACITY).clamp(0.0, 1.0);
         if fill < 0.002 {
             continue;
@@ -1308,7 +1433,8 @@ fn launch_dir_local(kind: MachineKind) -> Vec3 {
 fn draw_launches(
     time: Res<Time>,
     progress: Query<&Progress>,
-    machines: Query<(&Machine, &Placed)>,
+    machines: Query<(&Machine, &Placed, &OnBody)>,
+    planet: Res<PlanetRes>,
     mut gizmos: Gizmos<FlowGizmos>,
 ) {
     let Ok(p) = progress.single() else { return };
@@ -1317,8 +1443,8 @@ fn draw_launches(
     }
     let t = time.elapsed_secs();
     let color = Color::srgb(1.0, 0.55, 0.15);
-    for (m, placed) in &machines {
-        if !matches!(m.kind, MachineKind::Driver | MachineKind::Loop) {
+    for (m, placed, body) in &machines {
+        if body.0 != planet.here || !matches!(m.kind, MachineKind::Driver | MachineKind::Loop) {
             continue;
         }
         let (len, thick, _) = launcher_shape(m.kind);

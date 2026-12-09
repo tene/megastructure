@@ -9,6 +9,7 @@ use crate::factory::{FactoryRes, Machine, MachineKind, Node, Placed};
 use crate::net::{GameState, TeamStats, is_authority};
 use crate::player::Inventory;
 use crate::swarm::ColonyView;
+use crate::terrain::OnBody;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -29,7 +30,7 @@ pub fn draw(kind: MachineKind) -> f64 {
         MachineKind::Drill => 0.2e6,
         MachineKind::Smelter => 1.0e6,
         MachineKind::Assembler => 0.5e6,
-        MachineKind::Storage | MachineKind::Solar | MachineKind::Battery => 0.0,
+        MachineKind::Storage | MachineKind::Solar | MachineKind::Battery | MachineKind::Pad => 0.0,
         MachineKind::Hub => 1.5e6,
         MachineKind::Driver => 10.0e6,
         MachineKind::Loop => 100.0e6,
@@ -126,7 +127,7 @@ fn balance(
     time: Res<Time>,
     factory: Res<FactoryRes>,
     inventory: Res<Inventory>,
-    machines: Query<(&Machine, &Placed, &Node, Option<&ColonyView>)>,
+    machines: Query<(&Machine, &Placed, &Node, Option<&ColonyView>, &OnBody)>,
     mut grid: ResMut<Grid>,
     sun: Res<crate::sky::Sun>,
     mut stats: Query<&mut PowerStats, With<TeamStats>>,
@@ -135,9 +136,14 @@ fn balance(
     let mut demand = 0.0;
     let mut batteries = 0;
     let core_metal = inventory.0.get(planet::Resource::CoreMetal) > 0.0;
-    for (m, placed, node, colony) in &machines {
+    // The sky over each body.
+    let suns: Vec<crate::sky::Sun> = (0..crate::terrain::BODY_COUNT)
+        .map(|b| crate::sky::Sun::at(sun.t, b))
+        .collect();
+    for (m, placed, node, colony, body) in &machines {
         let busy = match m.kind {
             MachineKind::Solar => {
+                let sun = &suns[body.0 as usize];
                 supply += solar_output(placed.pos(), sun.dir) * sun.light as f64;
                 false
             }
@@ -151,7 +157,7 @@ fn balance(
                 batteries += 1;
                 false
             }
-            MachineKind::Storage => false,
+            MachineKind::Storage | MachineKind::Pad => false,
         };
         if busy {
             demand += draw(m.kind);

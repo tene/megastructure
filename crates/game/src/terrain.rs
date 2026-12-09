@@ -9,7 +9,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
-use planet::{EditResult, Planet, TileId, TileMesh};
+use planet::{EditResult, Planet, PlanetSpec, TileId, TileMesh};
 use serde::{Deserialize, Serialize};
 
 /// Tiles split while the camera is closer than this many tile-widths.
@@ -35,13 +35,74 @@ impl Plugin for TerrainPlugin {
     }
 }
 
-/// The planet being played on.
-#[derive(Resource, Deref, DerefMut)]
-pub struct PlanetRes(pub Planet);
+/// Which body something is on: an index into [`PlanetRes::bodies`].
+pub type BodyId = u8;
+/// The moon everyone starts on.
+pub const STARTER: BodyId = 0;
+/// Its smaller, darker sister moon.
+pub const DARK_MOON: BodyId = 1;
+/// How many walkable bodies there are.
+pub const BODY_COUNT: BodyId = 2;
+
+/// Every body that can be walked on and dug, and which one this game's
+/// player is on. Dereferences to that one, the body being drawn; the host's
+/// simulation picks bodies by id.
+#[derive(Resource)]
+pub struct PlanetRes {
+    pub bodies: Vec<Planet>,
+    pub here: BodyId,
+}
+
+impl PlanetRes {
+    /// The solar system's walkable bodies, built from the world seed.
+    pub fn new(seed: u32) -> Self {
+        PlanetRes {
+            bodies: vec![
+                Planet::new(PlanetSpec::starter_moon(seed)),
+                Planet::new(PlanetSpec::dark_moon(
+                    seed.wrapping_mul(0x9e37_79b9) ^ 0x5bd1,
+                )),
+            ],
+            here: STARTER,
+        }
+    }
+
+    pub fn body(&self, id: BodyId) -> &Planet {
+        &self.bodies[id as usize]
+    }
+
+    pub fn body_mut(&mut self, id: BodyId) -> &mut Planet {
+        &mut self.bodies[id as usize]
+    }
+
+    /// The world seed (the starter moon's).
+    pub fn seed(&self) -> u32 {
+        self.bodies[STARTER as usize].spec.seed
+    }
+}
+
+impl std::ops::Deref for PlanetRes {
+    type Target = Planet;
+    fn deref(&self) -> &Planet {
+        &self.bodies[self.here as usize]
+    }
+}
+
+impl std::ops::DerefMut for PlanetRes {
+    fn deref_mut(&mut self) -> &mut Planet {
+        let here = self.here as usize;
+        &mut self.bodies[here]
+    }
+}
+
+/// The body a machine, conveyor or player is on. Replicated.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnBody(pub BodyId);
 
 /// Sent after the terrain changes, so affected tiles get rebuilt.
 #[derive(Message, Clone, Copy)]
 pub struct TerrainEdited {
+    pub body: BodyId,
     pub dir: DVec3,
     pub angle: f64,
 }
@@ -110,10 +171,13 @@ impl TerrainOp {
 }
 
 /// Every terrain edit so far, in order: the host replays it to players who
-/// join later.
+/// join later, and saves it.
 #[derive(Resource, Default)]
 pub struct TerrainLog {
-    pub ops: Vec<TerrainOp>,
+    /// Each edit and the body it was on, compacted (see [`TerrainLog::push`]).
+    pub ops: Vec<(BodyId, TerrainOp)>,
+    /// Edits not yet sent to the players already in the game.
+    pub unsent: Vec<(BodyId, TerrainOp)>,
 }
 
 impl TerrainLog {
@@ -122,12 +186,21 @@ impl TerrainLog {
     /// (and so do its pumpings of the core): the log stays short, and
     /// loading a save or joining replays it quickly. Replaying the shorter
     /// log builds the same moon.
-    pub fn push(&mut self, op: TerrainOp) {
+    pub fn push(&mut self, body: BodyId, op: TerrainOp) {
+        self.unsent.push((body, op));
+        self.record(body, op);
+    }
+
+    /// Logs an edit that everyone already has (when loading).
+    pub fn record(&mut self, body: BodyId, op: TerrainOp) {
         let merged = match op {
             TerrainOp::Excavate {
                 id, radius, floor, ..
             } => self
-                .take(|o| matches!(o, TerrainOp::Excavate { id: i, .. } if *i == id))
+                .take(
+                    body,
+                    |o| matches!(o, TerrainOp::Excavate { id: i, .. } if *i == id),
+                )
                 .map(|old| match old {
                     TerrainOp::Excavate {
                         centre,
@@ -143,47 +216,53 @@ impl TerrainLog {
                     _ => op,
                 }),
             TerrainOp::TapCore { id, kg } => self
-                .take(|o| matches!(o, TerrainOp::TapCore { id: i, .. } if *i == id))
+                .take(
+                    body,
+                    |o| matches!(o, TerrainOp::TapCore { id: i, .. } if *i == id),
+                )
                 .map(|old| match old {
                     TerrainOp::TapCore { kg: k0, .. } => TerrainOp::TapCore { id, kg: kg + k0 },
                     _ => op,
                 }),
             _ => None,
         };
-        self.ops.push(merged.unwrap_or(op));
+        self.ops.push((body, merged.unwrap_or(op)));
     }
 
-    /// Removes and returns the last logged edit that matches.
-    fn take(&mut self, f: impl Fn(&TerrainOp) -> bool) -> Option<TerrainOp> {
-        let i = self.ops.iter().rposition(f)?;
-        Some(self.ops.remove(i))
+    /// Removes and returns the last logged edit on `body` that matches.
+    fn take(&mut self, body: BodyId, f: impl Fn(&TerrainOp) -> bool) -> Option<TerrainOp> {
+        let i = self.ops.iter().rposition(|(b, o)| *b == body && f(o))?;
+        Some(self.ops.remove(i).1)
     }
 }
 
-/// Applies an edit on the host: changes the planet, logs it for the other
+/// Applies an edit on the host: changes the body, logs it for the other
 /// players, and queues the tiles it touched for rebuilding.
 pub fn edit_terrain(
-    planet: &mut Planet,
+    planets: &mut PlanetRes,
+    body: BodyId,
     log: &mut TerrainLog,
     edited: &mut MessageWriter<TerrainEdited>,
     op: TerrainOp,
 ) -> EditResult {
-    let r = apply_and_mark(planet, edited, op);
+    let r = apply_and_mark(planets, body, edited, op);
     if r.samples_changed > 0 {
-        log.push(op);
+        log.push(body, op);
     }
     r
 }
 
 /// Applies an edit and queues the tiles it touched for rebuilding.
 pub fn apply_and_mark(
-    planet: &mut Planet,
+    planets: &mut PlanetRes,
+    body: BodyId,
     edited: &mut MessageWriter<TerrainEdited>,
     op: TerrainOp,
 ) -> EditResult {
-    let r = op.apply(planet);
+    let r = op.apply(planets.body_mut(body));
     if r.samples_changed > 0 {
         edited.write(TerrainEdited {
+            body,
             dir: r.affected_dir,
             angle: r.affected_angle,
         });
@@ -204,6 +283,8 @@ struct TerrainTiles {
     cache: HashMap<TileId, Handle<Mesh>>,
     /// Tiles whose mesh is out of date.
     dirty: HashSet<TileId>,
+    /// The body these tiles are of.
+    body: BodyId,
 }
 
 fn setup_material(
@@ -225,6 +306,9 @@ fn mark_dirty(
 ) {
     let n = planet.n();
     for e in edits.read() {
+        if e.body != planet.here {
+            continue;
+        }
         let tiles = &mut *tiles;
         for &t in tiles.cache.keys() {
             // Skirts and normals reach one sample beyond the tile, so pad a little.
@@ -245,6 +329,16 @@ fn update_tiles(
     mut mesh3d: Query<&mut Mesh3d>,
 ) {
     let Ok(cam) = focus.single() else { return };
+    if tiles.body != planet.here {
+        // Moved to another body: start again with its tiles.
+        let tiles = &mut *tiles;
+        for (_, e) in tiles.shown.drain() {
+            commands.entity(e).despawn();
+        }
+        tiles.cache.clear();
+        tiles.dirty.clear();
+        tiles.body = planet.here;
+    }
     let mut desired = Vec::new();
     planet::select_tiles(&planet, cam.translation, SPLIT_FACTOR, &mut desired);
     let desired_set: HashSet<TileId> = desired.iter().copied().collect();
@@ -391,10 +485,10 @@ mod tests {
         let mut log = TerrainLog::default();
         for op in ops {
             op.apply(&mut full);
-            log.push(op);
+            log.push(STARTER, op);
         }
         assert_eq!(log.ops.len(), 5);
-        for op in &log.ops {
+        for (_, op) in &log.ops {
             op.apply(&mut short);
         }
         for i in -20..=20 {

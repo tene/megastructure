@@ -17,7 +17,7 @@ pub mod noise;
 pub mod terrain;
 
 pub use cube::Face;
-pub use deposits::{Anomaly, Deposit, OreKind, SurfaceHints};
+pub use deposits::{Anomaly, Deposit, OreKind, OreMix, SurfaceHints};
 pub use geology::{Material, Ores, PlanetSpec, Resource};
 pub use mesh::{SurfaceInfo, TileId, TileMesh, build_tile_mesh, select_tiles};
 pub use terrain::{EditResult, Excavation, Planet, ScanHit, ScanResult, Yield};

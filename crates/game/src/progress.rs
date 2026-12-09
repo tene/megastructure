@@ -39,11 +39,11 @@ pub const MILESTONES: [Milestone; 5] = [
         name: "Foundry",
         blurb: "Smelt iron ore and stock the silos with ingots for the first swarm robots.",
         needs: &[Need::Silo(Item::IronIngot, 2_000.0)],
-        unlocks: &[MachineKind::Hub],
+        unlocks: &[MachineKind::Hub, MachineKind::Pad],
     },
     Milestone {
         name: "Launch rail",
-        blurb: "A mass driver needs frames for its rails and actuators for its coils. Build an assembler (0); smelt titanium from the ilmenite under the dark maria.",
+        blurb: "A mass driver needs frames for its rails and actuators for its coils. Build an assembler (0); smelt titanium from the ilmenite under the dark maria, or fly to the dark moon (launch pad, L), which is nearly all mare.",
         needs: &[
             Need::Silo(Item::Frame, 10_000.0),
             Need::Silo(Item::Actuator, 3_000.0),
@@ -78,6 +78,7 @@ pub fn build_cost(kind: MachineKind) -> &'static [(Item, f64)] {
         MachineKind::Loop => &[(Item::Frame, 50_000.0), (Item::Actuator, 15_000.0)],
         MachineKind::Solar => &[(Item::SolarPanel, 1_000.0)],
         MachineKind::Battery => &[(Item::Frame, 500.0), (Item::IronIngot, 1_000.0)],
+        MachineKind::Pad => &[(Item::Frame, 3_000.0), (Item::IronIngot, 1_000.0)],
         MachineKind::Drill
         | MachineKind::Smelter
         | MachineKind::Assembler

@@ -7,6 +7,7 @@
 use crate::factory::{Machine, MachineKind, Placed};
 use crate::net::{Avatar, GameState, LocalId};
 use crate::player::Player;
+use crate::terrain::{OnBody, PlanetRes};
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 
@@ -87,7 +88,8 @@ fn update(
     players: Query<&Player>,
     id: Res<LocalId>,
     avatars: Query<&Avatar>,
-    machines: Query<(&Machine, &Placed)>,
+    machines: Query<(&Machine, &Placed, &OnBody)>,
+    planet: Res<PlanetRes>,
     strip: Query<Entity, With<Strip>>,
     mut marks: Query<
         (
@@ -134,14 +136,15 @@ fn update(
             1,
         ));
     };
+    let here = planet.here;
     for a in &avatars {
-        if a.id != id.0 {
+        if a.id != id.0 && a.body == here {
             let who = if a.id == 0 { "Host" } else { "Player" };
             target(Vec3::from(a.pos), who, PLAYER_COLOR);
         }
     }
-    for (m, placed) in &machines {
-        if m.kind == MachineKind::Hub {
+    for (m, placed, body) in &machines {
+        if m.kind == MachineKind::Hub && body.0 == here {
             target(placed.pos(), "Hub", HUB_COLOR);
         }
     }

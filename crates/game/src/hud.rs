@@ -144,8 +144,10 @@ fn update(
     );
     let _ = writeln!(
         s,
-        "STARTER MOON   seed {}   radius {:.0} m",
-        planet.spec.seed, planet.spec.radius
+        "{}   seed {}   radius {:.0} m",
+        crate::travel::body_name(planet.here).to_uppercase(),
+        planet.seed(),
+        planet.spec.radius
     );
     let _ = writeln!(
         s,
@@ -175,9 +177,9 @@ fn update(
         } else {
             "down".to_string()
         },
-        if sun.light < 1.0 {
+        if let Some(by) = sun.eclipser() {
             format!(
-                "   ECLIPSE: the giant hides {:.0}% of the sun",
+                "   ECLIPSE: {by} hides {:.0}% of the sun",
                 (1.0 - sun.light) * 100.0
             )
         } else {
@@ -331,8 +333,8 @@ fn update(
     }
     s.push_str(
         "\nClick to capture mouse, Esc to release.  WASD move, Shift sprint, Space jump\n\
-         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler  P solar array  B battery
-R change recipe  X remove
+         1 dig (LMB dig, RMB dump, wheel size)  2 scanner  3 drill  4 smelter  5 silo  6 conveyor  7 swarm hub  8 mass driver  9 launch loop  0 assembler  P solar array  B battery  L launch pad
+R change recipe  X remove  E launch (at a pad)
 F fly (Space/Ctrl up/down)",
     );
     text.0 = s;

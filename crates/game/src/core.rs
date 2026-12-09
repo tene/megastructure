@@ -100,20 +100,21 @@ fn update_melt(
 fn pit_lights(
     mut commands: Commands,
     planet: Res<PlanetRes>,
-    hubs: Query<(Entity, &ColonyView), With<Placed>>,
+    hubs: Query<(Entity, &ColonyView, &crate::terrain::OnBody), With<Placed>>,
     mut lights: Query<(Entity, &PitLight, &mut Transform)>,
 ) {
     let r = planet.core_radius_now();
     for (e, light, mut tf) in &mut lights {
         match hubs.get(light.0) {
-            Ok((_, v)) if v.at_core && r > 0.0 => {
+            Ok((_, v, b)) if v.at_core && r > 0.0 && b.0 == planet.here => {
                 tf.translation = Vec3::from(v.centre) * (r + LIGHT_HEIGHT);
             }
             _ => commands.entity(e).despawn(),
         }
     }
-    for (hub, v) in &hubs {
-        if v.at_core && r > 0.0 && !lights.iter().any(|(_, l, _)| l.0 == hub) {
+    for (hub, v, b) in &hubs {
+        if b.0 == planet.here && v.at_core && r > 0.0 && !lights.iter().any(|(_, l, _)| l.0 == hub)
+        {
             commands.spawn((
                 PitLight(hub),
                 PointLight {

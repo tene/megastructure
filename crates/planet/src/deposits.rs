@@ -202,11 +202,44 @@ const RECIPES: [Recipe; 5] = [
     },
 ];
 
+/// How much of each kind of ore a planet has, relative to the starter
+/// moon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OreMix {
+    pub iron: f32,
+    pub ilmenite: f32,
+    pub ice: f32,
+    /// Ice at every latitude, not only in cold polar ground.
+    pub ice_anywhere: bool,
+}
+
+impl Default for OreMix {
+    fn default() -> Self {
+        OreMix {
+            iron: 1.0,
+            ilmenite: 1.0,
+            ice: 1.0,
+            ice_anywhere: false,
+        }
+    }
+}
+
+impl OreMix {
+    fn abundance(&self, kind: OreKind) -> f32 {
+        match kind {
+            OreKind::Iron => self.iron,
+            OreKind::Ilmenite => self.ilmenite,
+            OreKind::Ice => self.ice,
+        }
+    }
+}
+
 /// Places a planet's deposits. `base_height` gives the original surface
 /// radius in a direction.
 pub fn generate(
     seed: u32,
     radius: f32,
+    mix: OreMix,
     base_height: impl Fn(DVec3) -> f32,
     mare: impl Fn(DVec3) -> f32,
 ) -> Vec<Deposit> {
@@ -214,13 +247,18 @@ pub fn generate(
     let area_km2 = 4.0 * std::f32::consts::PI * (radius / 1000.0).powi(2);
     let mut out = Vec::new();
     for r in &RECIPES {
-        let count = (r.per_km2 * area_km2).round() as usize;
+        let count = (r.per_km2 * mix.abundance(r.kind) * area_km2).round() as usize;
+        let lat = if r.kind == OreKind::Ice && mix.ice_anywhere {
+            (0.0, r.lat.1)
+        } else {
+            r.lat
+        };
         for _ in 0..count {
-            let mut dir = rng.dir(r.lat.0, r.lat.1);
+            let mut dir = rng.dir(lat.0, lat.1);
             if r.mare_only {
                 let mut tries = 0;
                 while mare(dir) < 0.8 && tries < 200 {
-                    dir = rng.dir(r.lat.0, r.lat.1);
+                    dir = rng.dir(lat.0, lat.1);
                     tries += 1;
                 }
                 if mare(dir) < 0.8 {
@@ -298,8 +336,8 @@ mod tests {
 
     #[test]
     fn generation_is_deterministic_and_sized() {
-        let a = generate(5, 1000.0, |_| 1000.0, |_| 1.0);
-        let b = generate(5, 1000.0, |_| 1000.0, |_| 1.0);
+        let a = generate(5, 1000.0, OreMix::default(), |_| 1000.0, |_| 1.0);
+        let b = generate(5, 1000.0, OreMix::default(), |_| 1000.0, |_| 1.0);
         assert_eq!(a, b);
         // About 10 per km^2 on a 12.6 km^2 moon.
         assert!(a.len() > 95 && a.len() < 165, "{}", a.len());
@@ -313,7 +351,7 @@ mod tests {
 
     #[test]
     fn anomalies_point_at_nearby_deposits() {
-        let deps = generate(9, 1000.0, |_| 1000.0, |_| 1.0);
+        let deps = generate(9, 1000.0, OreMix::default(), |_| 1000.0, |_| 1.0);
         let d = deps.iter().find(|d| d.radius > 20.0).unwrap();
         let above = d.centre.normalize() * 1000.0;
         let a = strongest_anomaly(&deps, above, 300.0, 1e-4).expect("signal above a deposit");
@@ -323,7 +361,7 @@ mod tests {
 
     #[test]
     fn deposits_are_rich_inside_and_empty_outside() {
-        for d in generate(9, 1000.0, |_| 1000.0, |_| 1.0) {
+        for d in generate(9, 1000.0, OreMix::default(), |_| 1000.0, |_| 1.0) {
             assert!(d.grade_at(d.centre) > 0.5 * d.grade, "{d:?}");
             let far = d.centre + d.centre.any_orthonormal_vector() * d.radius * 2.0;
             assert_eq!(d.grade_at(far), 0.0);
