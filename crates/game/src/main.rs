@@ -33,6 +33,7 @@ mod sky;
 mod swarm;
 mod terrain;
 mod travel;
+mod unmake;
 
 use bevy::light::light_consts::lux;
 use bevy::prelude::*;
@@ -96,6 +97,7 @@ fn main() -> AppExit {
         sky::SkyPlugin,
         save::SavePlugin,
         travel::TravelPlugin,
+        unmake::UnmakePlugin,
     ))
     .add_systems(Startup, spawn_sun)
     .add_systems(
@@ -363,6 +365,7 @@ fn demo_factory(
                         let r = op.apply(planet.body_mut(terrain::STARTER));
                         log.push(terrain::STARTER, op);
                         edited.write(TerrainEdited {
+                            rescale: 1.0,
                             body: terrain::STARTER,
                             dir: r.affected_dir,
                             angle: r.affected_angle,
@@ -448,15 +451,34 @@ fn dig_demo_pit(
 /// For `MEGA_TEST=actions`: after a moment, dig a hole and build a silo
 /// beside it in front of the player, the same way clicks do, to test
 /// requests to the host.
+#[allow(clippy::too_many_arguments)] // Bevy systems take their inputs as parameters.
 fn test_actions(
     mut commands: Commands,
     mut frame: Local<u32>,
     players: Query<&Player>,
-    planet: Res<PlanetRes>,
+    mut planet: ResMut<PlanetRes>,
     mut fac: ResMut<factory::FactoryRes>,
     mut pad: Local<Option<(Entity, flow::NodeId)>>,
+    mut log: ResMut<terrain::TerrainLog>,
+    mut edited: MessageWriter<TerrainEdited>,
 ) {
     let test = std::env::var("MEGA_TEST").unwrap_or_default();
+    if test == "unmake" {
+        // With MEGA_VIEW=core: pump the whole core out at once, so the
+        // swarm starts taking the moon apart (start with MEGA_LAUNCHED set,
+        // so the swarm has power to spare).
+        *frame += 1;
+        if *frame == 30 {
+            terrain::edit_terrain(
+                &mut planet,
+                terrain::STARTER,
+                &mut log,
+                &mut edited,
+                TerrainOp::TapCore { id: 0, kg: 1e15 },
+            );
+        }
+        return;
+    }
     if test == "remove" {
         // A silo in front of the player and a battery bank beside it; the
         // bank is removed and its parts go back into the silo.
@@ -606,13 +628,18 @@ fn auto_screenshot(
     let Ok(path) = std::env::var("MEGA_SCREENSHOT") else {
         return;
     };
+    // MEGA_SCREENSHOT_FRAME=n waits longer before the shot.
+    let at = std::env::var("MEGA_SCREENSHOT_FRAME")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120u32);
     *frame += 1;
-    if *frame == 120 {
+    if *frame == at {
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
     }
-    if *frame == 160 {
+    if *frame == at + 40 {
         exit.write(AppExit::Success);
     }
 }

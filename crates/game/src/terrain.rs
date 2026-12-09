@@ -105,6 +105,9 @@ pub struct TerrainEdited {
     pub body: BodyId,
     pub dir: DVec3,
     pub angle: f64,
+    /// How much the whole body just grew or shrank (1 for a local edit):
+    /// what's on it moves with the ground.
+    pub rescale: f32,
 }
 
 /// One change to the terrain. Edits are deterministic, so the host sends
@@ -139,6 +142,9 @@ pub enum TerrainOp {
         radius: f32,
         floor: f32,
     },
+    /// Shrinks the whole body, as a swarm takes it apart: `scale` of its
+    /// original size.
+    Shrink { scale: f32 },
 }
 
 impl TerrainOp {
@@ -166,6 +172,16 @@ impl TerrainOp {
                 floor,
             } => planet.excavate(id, Vec3::from(centre).as_dvec3(), radius, floor),
             TerrainOp::TapCore { id, kg } => planet.tap_core(id, kg),
+            TerrainOp::Shrink { scale } => {
+                let before = planet.scale();
+                planet.set_scale(scale);
+                EditResult {
+                    samples_changed: usize::from(planet.scale() != before),
+                    affected_dir: DVec3::Y,
+                    affected_angle: 0.0,
+                    ..default()
+                }
+            }
         }
     }
 }
@@ -224,6 +240,17 @@ impl TerrainLog {
                     TerrainOp::TapCore { kg: k0, .. } => TerrainOp::TapCore { id, kg: kg + k0 },
                     _ => op,
                 }),
+            // Shrinking again straight after shrinking: only the latest
+            // size matters. (Edits in between were made at the size then,
+            // so a shrink before them has to stay where it is.)
+            TerrainOp::Shrink { .. } => {
+                if let Some(i) = self.ops.iter().rposition(|(b, _)| *b == body)
+                    && matches!(self.ops[i].1, TerrainOp::Shrink { .. })
+                {
+                    self.ops.remove(i);
+                }
+                None
+            }
             _ => None,
         };
         self.ops.push((body, merged.unwrap_or(op)));
@@ -259,12 +286,14 @@ pub fn apply_and_mark(
     edited: &mut MessageWriter<TerrainEdited>,
     op: TerrainOp,
 ) -> EditResult {
+    let before = planets.body(body).scale();
     let r = op.apply(planets.body_mut(body));
     if r.samples_changed > 0 {
         edited.write(TerrainEdited {
             body,
             dir: r.affected_dir,
             angle: r.affected_angle,
+            rescale: planets.body(body).scale() / before,
         });
     }
     r
@@ -285,6 +314,8 @@ struct TerrainTiles {
     dirty: HashSet<TileId>,
     /// The body these tiles are of.
     body: BodyId,
+    /// The scale the shown tiles are drawn at.
+    scale: f32,
 }
 
 fn setup_material(
@@ -327,6 +358,7 @@ fn update_tiles(
     mut tiles: ResMut<TerrainTiles>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mesh3d: Query<&mut Mesh3d>,
+    mut transforms: Query<&mut Transform, Without<LodFocus>>,
 ) {
     let Ok(cam) = focus.single() else { return };
     if tiles.body != planet.here {
@@ -339,8 +371,18 @@ fn update_tiles(
         tiles.dirty.clear();
         tiles.body = planet.here;
     }
+    // Tiles are built at the body's original size and drawn scaled.
+    let scale = planet.scale();
+    if tiles.scale != scale {
+        tiles.scale = scale;
+        for (t, &e) in &tiles.shown {
+            if let Ok(mut tf) = transforms.get_mut(e) {
+                *tf = tile_transform(&planet, *t, scale);
+            }
+        }
+    }
     let mut desired = Vec::new();
-    planet::select_tiles(&planet, cam.translation, SPLIT_FACTOR, &mut desired);
+    planet::select_tiles(&planet, cam.translation / scale, SPLIT_FACTOR, &mut desired);
     let desired_set: HashSet<TileId> = desired.iter().copied().collect();
 
     // Rebuild what is out of date (shown tiles first, so edits appear at
@@ -401,18 +443,23 @@ fn update_tiles(
         if tiles.shown.contains_key(&t) {
             continue;
         }
-        let origin = t.centre_dir(planet.n()).as_vec3() * planet.spec.radius;
         let e = commands
             .spawn((
                 Mesh3d(tiles.cache[&t].clone()),
                 MeshMaterial3d(tiles.material.clone()),
-                Transform::from_translation(origin),
+                tile_transform(&planet, t, scale),
             ))
             .id();
         tiles.shown.insert(t, e);
     }
     tiles.cache.retain(|t, _| desired_set.contains(t));
     tiles.dirty.retain(|t| desired_set.contains(t));
+}
+
+/// Where a tile is drawn, on a body scaled to `scale` of its original size.
+fn tile_transform(planet: &Planet, t: TileId, scale: f32) -> Transform {
+    let origin = t.centre_dir(planet.n()).as_vec3() * planet.spec.radius;
+    Transform::from_translation(origin * scale).with_scale(Vec3::splat(scale))
 }
 
 fn to_bevy_mesh(m: &TileMesh) -> Mesh {
@@ -481,13 +528,24 @@ mod tests {
                 radius: 5.0,
                 height: 3.0,
             },
+            // The moon shrinks; a dig at that size; it shrinks on.
+            TerrainOp::Shrink { scale: 0.95 },
+            TerrainOp::Shrink { scale: 0.9 },
+            TerrainOp::Dig {
+                centre: (at(40.0) * 0.9).into(),
+                radius: 5.0,
+                depth: 4.0,
+            },
+            TerrainOp::Shrink { scale: 0.85 },
+            TerrainOp::Shrink { scale: 0.8 },
         ];
         let mut log = TerrainLog::default();
         for op in ops {
             op.apply(&mut full);
             log.push(STARTER, op);
         }
-        assert_eq!(log.ops.len(), 5);
+        assert_eq!(log.ops.len(), 8);
+        assert_eq!(full.scale(), 0.8);
         for (_, op) in &log.ops {
             op.apply(&mut short);
         }

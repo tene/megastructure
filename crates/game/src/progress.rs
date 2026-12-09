@@ -25,6 +25,30 @@ pub enum Need {
     Launched(f64),
     /// Every last kg of the core launched.
     WholeCore,
+    /// The starter moon taken apart, down to its last nugget.
+    Unmade,
+}
+
+/// What the milestones need to know about the starter moon.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Moon {
+    /// Molten core left, kg.
+    pub core_mass: f64,
+    /// Taken off it so far, and in all when only the nugget is left, kg.
+    pub removed: f64,
+    pub removable: f64,
+}
+
+impl Moon {
+    pub fn of(planets: &PlanetRes) -> Self {
+        let p = planets.body(crate::terrain::STARTER);
+        let m0 = p.initial_mass();
+        Self {
+            core_mass: p.core_mass(),
+            removed: m0 - p.mass(),
+            removable: m0 * (1.0 - (crate::unmake::MIN_SCALE as f64).powi(3)),
+        }
+    }
 }
 
 pub struct Milestone {
@@ -34,7 +58,7 @@ pub struct Milestone {
     pub unlocks: &'static [MachineKind],
 }
 
-pub const MILESTONES: [Milestone; 5] = [
+pub const MILESTONES: [Milestone; 6] = [
     Milestone {
         name: "Foundry",
         blurb: "Smelt iron ore and stock the silos with ingots for the first swarm robots.",
@@ -66,6 +90,12 @@ pub const MILESTONES: [Milestone; 5] = [
         name: "Hollow moon",
         blurb: "Launch the whole core. Every tonne of it becomes Dyson swarm collectors.",
         needs: &[Need::WholeCore],
+        unlocks: &[],
+    },
+    Milestone {
+        name: "Unmade moon",
+        blurb: "With the core gone, swarm hubs take the rest of the moon apart, powered by the swarm's spare beam. The more is launched, the faster it goes.",
+        needs: &[Need::Unmade],
         unlocks: &[],
     },
 ];
@@ -179,6 +209,9 @@ pub struct Progress {
     pub launched: f64,
     /// Launching now, kg/s.
     pub launch_rate: f64,
+    /// Taking moons apart now, kg/s.
+    #[serde(default)]
+    pub strip_rate: f64,
 }
 
 impl Progress {
@@ -194,11 +227,12 @@ impl Progress {
     }
 
     /// How far along need `i` of the next milestone is, kg of kg.
-    pub fn need_status(&self, i: usize, need: Need, core_mass: f64) -> (f64, f64) {
+    pub fn need_status(&self, i: usize, need: Need, moon: Moon) -> (f64, f64) {
         match need {
             Need::Silo(_, kg) => (self.paid[i], kg),
             Need::Launched(kg) => (self.launched.min(kg), kg),
-            Need::WholeCore => (self.launched, self.launched + core_mass),
+            Need::WholeCore => (self.launched, self.launched + moon.core_mass),
+            Need::Unmade => (moon.removed.min(moon.removable), moon.removable),
         }
     }
 
@@ -206,7 +240,7 @@ impl Progress {
     /// on while milestones are complete. Returns the milestones reached.
     pub fn advance(
         &mut self,
-        core_mass: f64,
+        moon: Moon,
         mut take: impl FnMut(Item, f64) -> f64,
     ) -> Vec<&'static str> {
         let mut reached = Vec::new();
@@ -221,7 +255,8 @@ impl Progress {
                         done &= self.paid[i] >= kg - 1e-6;
                     }
                     Need::Launched(kg) => done &= self.launched >= kg,
-                    Need::WholeCore => done &= core_mass <= 1.0 && self.launched > 0.0,
+                    Need::WholeCore => done &= moon.core_mass <= 1.0 && self.launched > 0.0,
+                    Need::Unmade => done &= moon.removed >= moon.removable * (1.0 - 1e-6),
                 }
             }
             if !done {
@@ -305,7 +340,7 @@ fn pay_milestones(
         return;
     };
     let mut next = p.clone();
-    let reached = next.advance(planet.core_mass(), |item, kg| {
+    let reached = next.advance(Moon::of(&planet), |item, kg| {
         // The team's goals count silos on every moon.
         take_from_silos(&mut factory, &silos, None, item, kg)
     });
@@ -338,7 +373,7 @@ fn announce(
 }
 
 /// The GOAL lines for the HUD.
-pub fn describe(p: &Progress, core_mass: f64, s: &mut String) {
+pub fn describe(p: &Progress, moon: Moon, s: &mut String) {
     let fmt = crate::player::format_mass;
     match p.next() {
         Some(m) => {
@@ -351,11 +386,12 @@ pub fn describe(p: &Progress, core_mass: f64, s: &mut String) {
                 m.blurb
             );
             for (i, &need) in m.needs.iter().enumerate() {
-                let (have, want) = p.need_status(i, need, core_mass);
+                let (have, want) = p.need_status(i, need, moon);
                 let what = match need {
                     Need::Silo(item, _) => format!("{} into silos", item.name()),
                     Need::Launched(_) => "Core metal launched".into(),
                     Need::WholeCore => "Whole core launched".into(),
+                    Need::Unmade => "Moon taken apart".into(),
                 };
                 let _ = writeln!(s, "  {what:<26} {} / {}", fmt(have), fmt(want));
             }
@@ -366,7 +402,7 @@ pub fn describe(p: &Progress, core_mass: f64, s: &mut String) {
         None => {
             let _ = writeln!(
                 s,
-                "ALL GOALS REACHED: the moon's core is a Dyson swarm around the sun"
+                "ALL GOALS REACHED: the whole moon is a Dyson swarm around the sun"
             );
         }
     }
@@ -383,6 +419,15 @@ pub fn describe(p: &Progress, core_mass: f64, s: &mut String) {
 mod tests {
     use super::*;
 
+    /// The starter moon with this much core left, not taken apart.
+    fn core(kg: f64) -> Moon {
+        Moon {
+            core_mass: kg,
+            removed: 0.0,
+            removable: 1e13,
+        }
+    }
+
     #[test]
     fn silos_pay_bit_by_bit_and_unlock() {
         let mut p = Progress::default();
@@ -397,7 +442,7 @@ mod tests {
             ingots -= got;
             got
         };
-        assert!(p.advance(1e12, &mut take).is_empty());
+        assert!(p.advance(core(1e12), &mut take).is_empty());
         assert_eq!(p.paid[0], 1_500.0);
         ingots = 10_000.0;
         let mut take = |item: Item, kg: f64| {
@@ -408,7 +453,7 @@ mod tests {
             ingots -= got;
             got
         };
-        assert_eq!(p.advance(1e12, &mut take), vec!["Foundry"]);
+        assert_eq!(p.advance(core(1e12), &mut take), vec!["Foundry"]);
         assert!(p.unlocked(MachineKind::Hub));
         assert!(!p.unlocked(MachineKind::Driver));
         // The next milestone wants parts, not ingots.
@@ -426,13 +471,21 @@ mod tests {
         let mut none = |_: Item, _: f64| 0.0;
         p.launched = 20.0e9;
         assert_eq!(
-            p.advance(5.0e11, &mut none),
+            p.advance(core(5.0e11), &mut none),
             vec!["First collectors", "Swarm ring"]
         );
         assert!(p.unlocked(MachineKind::Loop));
-        assert!(p.advance(5.0e11, &mut none).is_empty());
-        assert_eq!(p.need_status(0, Need::WholeCore, 5.0e11).1, 5.2e11);
-        assert_eq!(p.advance(0.0, &mut none), vec!["Hollow moon"]);
+        assert!(p.advance(core(5.0e11), &mut none).is_empty());
+        assert_eq!(p.need_status(0, Need::WholeCore, core(5.0e11)).1, 5.2e11);
+        assert_eq!(p.advance(core(0.0), &mut none), vec!["Hollow moon"]);
+        // Then the rest of the moon.
+        let mut moon = core(0.0);
+        moon.removable = 1e13;
+        moon.removed = 4e12;
+        assert!(p.advance(moon, &mut none).is_empty());
+        assert_eq!(p.need_status(0, Need::Unmade, moon), (4e12, 1e13));
+        moon.removed = 1e13;
+        assert_eq!(p.advance(moon, &mut none), vec!["Unmade moon"]);
         assert!(p.next().is_none());
     }
 }
