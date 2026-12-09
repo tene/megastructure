@@ -6,7 +6,7 @@
 //! inside those layers, so deposits really are three-dimensional and are found
 //! by digging, but nothing about them is stored until something is dug.
 
-use crate::deposits::{self, Deposit, OreKind, SurfaceHints};
+use crate::deposits::{self, Deposit, OreKind, OreMix, SurfaceHints};
 use crate::noise::fbm;
 use glam::{DVec3, Vec3};
 
@@ -151,6 +151,11 @@ pub struct PlanetSpec {
     /// constant that gives this value, and gravity then falls as mass is
     /// removed.
     pub surface_gravity: f32,
+    /// How rich in each ore it is.
+    pub ores: OreMix,
+    /// How much of the surface is mare: 0 for the starter moon's scattered
+    /// maria, higher for more (0.2 floods most of it).
+    pub mare_bias: f32,
     /// Ore deposits, placed from the seed by [`PlanetSpec::with_deposits`].
     pub deposits: Vec<Deposit>,
 }
@@ -166,6 +171,31 @@ impl PlanetSpec {
             core_radius: 300.0,
             grid_n: 4096,
             surface_gravity: 3.0,
+            ores: OreMix::default(),
+            mare_bias: 0.0,
+            deposits: Vec::new(),
+        }
+        .with_deposits()
+    }
+
+    /// A smaller, darker sister moon: mostly mare, rich in titanium and
+    /// ice, poor in iron.
+    pub fn dark_moon(seed: u32) -> Self {
+        Self {
+            seed,
+            radius: 700.0,
+            relief: 22.0,
+            mantle_radius: 480.0,
+            core_radius: 190.0,
+            grid_n: 4096,
+            surface_gravity: 2.2,
+            ores: OreMix {
+                iron: 0.35,
+                ilmenite: 2.5,
+                ice: 3.0,
+                ice_anywhere: true,
+            },
+            mare_bias: 0.22,
             deposits: Vec::new(),
         }
         .with_deposits()
@@ -177,6 +207,7 @@ impl PlanetSpec {
         let d = deposits::generate(
             self.sub_seed(30),
             self.radius,
+            self.ores,
             |dir| self.base_height(dir),
             |dir| self.mare(dir),
         );
@@ -197,7 +228,7 @@ impl PlanetSpec {
     /// Moon's maria. Shallow ilmenite is found there.
     pub fn mare(&self, dir: DVec3) -> f32 {
         let n = fbm(dir.as_vec3() * (self.radius / 450.0), self.sub_seed(13), 3);
-        smoothstep(0.12, 0.3, n)
+        smoothstep(0.12 - self.mare_bias, 0.3 - self.mare_bias, n)
     }
 
     fn sub_seed(&self, k: u32) -> u32 {
@@ -384,5 +415,42 @@ mod tests {
                 "base height {base} far from radius"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod moon_tests {
+    use super::*;
+
+    #[test]
+    fn the_dark_moon_is_mostly_mare_and_rich_in_titanium_and_ice() {
+        let starter = PlanetSpec::starter_moon(7);
+        let dark = PlanetSpec::dark_moon(8);
+        let mare_share = |s: &PlanetSpec| {
+            let mut n = 0;
+            let total = 2000;
+            for i in 0..total {
+                // A Fibonacci sphere of directions.
+                let y = 1.0 - 2.0 * (i as f64 + 0.5) / total as f64;
+                let r = (1.0 - y * y).sqrt();
+                let a = i as f64 * 2.399_963;
+                if s.mare(DVec3::new(r * a.cos(), y, r * a.sin())) > 0.5 {
+                    n += 1;
+                }
+            }
+            n as f64 / total as f64
+        };
+        let (d, s) = (mare_share(&dark), mare_share(&starter));
+        assert!(d > 0.5 && s < 0.3, "{d} {s}");
+        let count = |s: &PlanetSpec, k: OreKind| s.deposits.iter().filter(|d| d.kind == k).count();
+        assert!(count(&dark, OreKind::Ilmenite) > count(&starter, OreKind::Ilmenite));
+        assert!(count(&dark, OreKind::Ice) > count(&starter, OreKind::Ice));
+        assert!(count(&dark, OreKind::Iron) < count(&starter, OreKind::Iron));
+        // Ice on the dark moon reaches the equator.
+        assert!(
+            dark.deposits
+                .iter()
+                .any(|d| d.kind == OreKind::Ice && d.centre.normalize().y.abs() < 0.4)
+        );
     }
 }

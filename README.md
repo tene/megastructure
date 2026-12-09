@@ -214,6 +214,32 @@ scanner. Elsewhere, basalt and its big ilmenite bodies start 150 m or more
 down, where only a swarm pit reaches; belt a hub's hopper to a smelter to
 use what it finds.
 
+## Two moons
+
+![Just landed on the dark moon, beside the ship (now a launch pad)](docs/images/dark-moon.png)
+
+The giant has a second moon: **the dark moon**, 1.4 km across, 140 km out
+(so it goes round more slowly, every 7 hours). It's nearly all mare:
+dark basalt plains full of shallow ilmenite (titanium), with water ice
+at every latitude and little iron. You'll see it in the sky as a small
+grey disc, and from there the starter moon and the giant.
+
+To get there, build a **launch pad** (key L, 3 t of frames and 1 t of
+iron ingots, unlocked with the swarm hub) and belt water into its tank
+(a smelter melts water ice). Look at the pad and press **E** to fly. The
+water burned follows the rocket equation, for climbing out of one moon's
+gravity, a Hohmann transfer between the two orbits round the giant, and
+landing. The transfer is cheapest when the other moon is the right
+angle ahead (the pad shows when the next **launch window** opens) and
+costs more the further off it you leave. The flight itself is skipped.
+If there's no pad where you land, your ship becomes one: fill it with
+water from the local ice to fly back.
+
+In co-op each player can be on either moon: the host runs both, and you
+see only what's on the moon you're on. For now the moons share one
+power grid (as if power were beamed between them) and the silos count
+as one store for building.
+
 ## Goals: from a foundry to a Dyson swarm
 
 ![The sun, ringed by collectors launched from the moon's core](docs/images/dyson.png)

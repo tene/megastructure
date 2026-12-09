@@ -247,6 +247,7 @@ fn adjust_tool(
         (KeyCode::Digit0, MachineKind::Assembler),
         (KeyCode::KeyP, MachineKind::Solar),
         (KeyCode::KeyB, MachineKind::Battery),
+        (KeyCode::KeyL, MachineKind::Pad),
     ] {
         if keys.just_pressed(key) {
             tool.mode = ToolMode::Build(kind);
@@ -372,6 +373,7 @@ fn use_tool(
     tool.cooldown = DIG_INTERVAL;
     commands.client_trigger(DigRequest {
         target: target.into(),
+        body: planet.here,
         radius: tool.radius,
         dump: !digging,
     });
@@ -387,6 +389,9 @@ fn on_dig(
     mut edited: MessageWriter<TerrainEdited>,
 ) {
     let Some(mut planet) = planet else { return };
+    if req.body as usize >= planet.bodies.len() {
+        return;
+    }
     let centre = req.target;
     let radius = req.radius.clamp(0.5, 80.0);
     let step = (radius * 0.35).max(0.5);
@@ -396,7 +401,7 @@ fn on_dig(
             radius,
             depth: step,
         };
-        let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
+        let r = edit_terrain(&mut planet, req.body, &mut log, &mut edited, op);
         inventory.0.add_all(&r.mined);
         format!("Dug {}", format_mass(r.mined.total()))
     } else {
@@ -409,7 +414,7 @@ fn on_dig(
                 radius,
                 height: step,
             };
-            let r = edit_terrain(&mut planet, &mut log, &mut edited, op);
+            let r = edit_terrain(&mut planet, req.body, &mut log, &mut edited, op);
             inventory.0.add(Resource::Regolith, -r.placed_kg.min(have));
             format!("Dumped {}", format_mass(r.placed_kg))
         }

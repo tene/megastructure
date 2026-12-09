@@ -7,7 +7,7 @@
 use crate::factory::{FactoryRes, FactoryStats, Machine, MachineKind, Node, Placed, ore_item};
 use crate::net::{GameState, is_authority};
 use crate::player::Inventory;
-use crate::terrain::{PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
+use crate::terrain::{OnBody, PlanetRes, TerrainEdited, TerrainLog, TerrainOp, edit_terrain};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use planet::Resource;
@@ -151,12 +151,12 @@ fn run_colonies(
     mut stats: ResMut<FactoryStats>,
     mut inventory: ResMut<Inventory>,
     mut edited: MessageWriter<TerrainEdited>,
-    mut colonies: Query<(&mut ColonyState, &mut ColonyView, &Node)>,
-    mut machines: Query<&mut Placed>,
+    mut colonies: Query<(&mut ColonyState, &mut ColonyView, &Node, &OnBody)>,
+    mut machines: Query<(&mut Placed, &OnBody)>,
     grid: Res<crate::power::Grid>,
 ) {
     let dt = time.delta_secs();
-    for (mut s, mut view, node) in &mut colonies {
+    for (mut s, mut view, node, body) in &mut colonies {
         let s = &mut *s;
         // Spend what's been belted into the hub on upgrades.
         if let Some(n) = factory.node_mut(node.0) {
@@ -199,7 +199,7 @@ fn run_colonies(
                 id: s.excavation,
                 kg: c.owed,
             };
-            edit_terrain(&mut planet, &mut log, &mut edited, op)
+            edit_terrain(&mut planet, body.0, &mut log, &mut edited, op)
         } else {
             // Widen the pit to fit the robots, in steps worth a terrain edit.
             let wanted = c.wanted_radius();
@@ -221,7 +221,7 @@ fn run_colonies(
                 radius: c.radius,
                 floor: s.floor - drop,
             };
-            edit_terrain(&mut planet, &mut log, &mut edited, op)
+            edit_terrain(&mut planet, body.0, &mut log, &mut edited, op)
         };
         let ore = c.credit(&r.mined);
         for res in Resource::ALL {
@@ -240,15 +240,19 @@ fn run_colonies(
                 None => stats.tailings += kg,
             }
         }
-        if let Some((_, e)) = planet.excavations().find(|(id, _)| *id == s.excavation) {
+        let world = planet.body(body.0);
+        if let Some((_, e)) = world.excavations().find(|(id, _)| *id == s.excavation) {
             s.floor = e.floor;
-            c.at_core = e.floor <= planet.core_radius_now() + 0.01;
-            c.done = c.at_core && planet.core_mass() <= 0.0;
+            c.at_core = e.floor <= world.core_radius_now() + 0.01;
+            c.done = c.at_core && world.core_mass() <= 0.0;
         }
         // Machines in the pit ride the floor down.
-        for mut p in &mut machines {
+        for (mut p, on) in &mut machines {
+            if on != body {
+                continue;
+            }
             let pos = p.pos();
-            let cap = planet.excavation_cap(pos.normalize().as_dvec3());
+            let cap = world.excavation_cap(pos.normalize().as_dvec3());
             if cap < pos.length() - 0.05 {
                 p.pos = (pos.normalize() * cap).into();
             }
@@ -361,7 +365,7 @@ fn animate_robots(
     time: Res<Time>,
     planet: Res<PlanetRes>,
     assets: Res<RobotAssets>,
-    hubs: Query<(Entity, &ColonyView, &Placed)>,
+    hubs: Query<(Entity, &ColonyView, &Placed, &OnBody)>,
     mut robots: Query<(Entity, &mut Robot, &mut Transform)>,
     mut rng: Local<u64>,
 ) {
@@ -381,7 +385,10 @@ fn animate_robots(
     // How many to show per hub.
     let mut shown: Vec<(Entity, usize, usize)> = Vec::new();
     let mut budget = SHOWN_TOTAL;
-    for (e, v, _) in &hubs {
+    for (e, v, _, body) in &hubs {
+        if body.0 != planet.here {
+            continue; // robots on other bodies aren't drawn
+        }
         let want = (v.robots as usize).min(SHOWN_PER_HUB).min(budget);
         budget -= want;
         shown.push((e, want, 0));
@@ -396,7 +403,7 @@ fn animate_robots(
             continue;
         }
         slot.2 += 1;
-        let Ok((_, v, hub)) = hubs.get(r.hub) else {
+        let Ok((_, v, hub, _)) = hubs.get(r.hub) else {
             continue;
         };
         let centre = Vec3::from(v.centre);
@@ -436,7 +443,7 @@ fn animate_robots(
     }
     // Spawn robots that are missing, at the hub.
     for (hub, want, have) in shown {
-        let Ok((_, v, _)) = hubs.get(hub) else {
+        let Ok((_, v, _, _)) = hubs.get(hub) else {
             continue;
         };
         let roam = (v.radius - 1.0).max(3.0);

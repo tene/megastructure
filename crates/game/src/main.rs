@@ -32,6 +32,7 @@ mod save;
 mod sky;
 mod swarm;
 mod terrain;
+mod travel;
 
 use bevy::light::light_consts::lux;
 use bevy::prelude::*;
@@ -94,6 +95,7 @@ fn main() -> AppExit {
         power::PowerPlugin,
         sky::SkyPlugin,
         save::SavePlugin,
+        travel::TravelPlugin,
     ))
     .add_systems(Startup, spawn_sun)
     .add_systems(
@@ -322,6 +324,7 @@ fn demo_factory(
             &mut commands,
             &mut fac,
             &planet,
+            terrain::STARTER,
             factory::MachineKind::Hub,
             dir * planet.spec.radius,
         );
@@ -341,6 +344,7 @@ fn demo_factory(
                 &mut commands,
                 &mut fac,
                 &planet,
+                terrain::STARTER,
                 factory::MachineKind::Driver,
                 at * planet.spec.radius,
             );
@@ -356,9 +360,10 @@ fn demo_factory(
                 world.resource_scope(|world, mut planet: Mut<PlanetRes>| {
                     world.resource_scope(|world, mut log: Mut<TerrainLog>| {
                         let mut edited = world.resource_mut::<Messages<TerrainEdited>>();
-                        let r = op.apply(&mut planet);
-                        log.ops.push(op);
+                        let r = op.apply(planet.body_mut(terrain::STARTER));
+                        log.push(terrain::STARTER, op);
                         edited.write(TerrainEdited {
+                            body: terrain::STARTER,
                             dir: r.affected_dir,
                             angle: r.affected_angle,
                         });
@@ -392,6 +397,7 @@ fn demo_factory(
             &mut commands,
             &mut fac,
             &planet,
+            terrain::STARTER,
             kind,
             dir * r,
         ));
@@ -405,6 +411,7 @@ fn demo_factory(
             &mut commands,
             &mut fac,
             &planet,
+            terrain::STARTER,
             kind,
             (target + (side * along + target.cross(side) * 12.0) / r).normalize() * r,
         );
@@ -412,7 +419,7 @@ fn demo_factory(
     for w in placed.windows(2) {
         let (a, b) = (w[0], w[1]);
         if let Some(edge) = fac.connect(a.1, b.1, factory::CONVEYOR_CAPACITY) {
-            factory::spawn_conveyor(&mut commands, edge, a.0, b.0);
+            factory::spawn_conveyor(&mut commands, edge, terrain::STARTER, a.0, b.0);
         }
     }
 }
@@ -433,7 +440,7 @@ fn dig_demo_pit(
             radius,
             depth,
         };
-        let r = edit_terrain(planet, log, edited, op);
+        let r = edit_terrain(planet, terrain::STARTER, log, edited, op);
         inventory.0.add_all(&r.mined);
     }
 }
@@ -441,8 +448,42 @@ fn dig_demo_pit(
 /// For `MEGA_TEST=actions`: after a moment, dig a hole and build a silo
 /// beside it in front of the player, the same way clicks do, to test
 /// requests to the host.
-fn test_actions(mut commands: Commands, mut frame: Local<u32>, players: Query<&Player>) {
-    if std::env::var("MEGA_TEST").as_deref() != Ok("actions") {
+fn test_actions(
+    mut commands: Commands,
+    mut frame: Local<u32>,
+    players: Query<&Player>,
+    planet: Res<PlanetRes>,
+    mut fac: ResMut<factory::FactoryRes>,
+    mut pad: Local<Option<Entity>>,
+) {
+    let test = std::env::var("MEGA_TEST").unwrap_or_default();
+    if test == "travel" {
+        // A full launch pad beside the player, then fly.
+        *frame += 1;
+        let Ok(p) = players.single() else { return };
+        if *frame == 20 {
+            let at = p.pos + p.right() * 12.0;
+            let (e, node) = factory::spawn_machine(
+                &mut commands,
+                &mut fac,
+                &planet,
+                planet.here,
+                factory::MachineKind::Pad,
+                at,
+            );
+            if let Some(n) = fac.node_mut(node) {
+                n.input.add(flow::Item::Water, factory::PAD_TANK);
+            }
+            *pad = Some(e);
+        }
+        if *frame == 40
+            && let Some(e) = *pad
+        {
+            commands.client_trigger(travel::TravelRequest { pad: e });
+        }
+        return;
+    }
+    if test != "actions" {
         return;
     }
     *frame += 1;
@@ -454,12 +495,14 @@ fn test_actions(mut commands: Commands, mut frame: Local<u32>, players: Query<&P
             target: ahead.into(),
             radius: 4.0,
             dump: false,
+            body: planet.here,
         });
     }
     if *frame == 45 {
         commands.client_trigger(net::BuildRequest {
             kind: factory::MachineKind::Storage,
             point: side.into(),
+            body: planet.here,
         });
     }
 }
