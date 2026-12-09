@@ -279,7 +279,8 @@ pub fn describe(
     );
     if window_open(planets, t, from) {
         let _ = writeln!(s, "  The launch window is open now");
-    } else {
+    } else if !(auto.is_some() && is_full(load)) {
+        // (A full automatic pad already says when.)
         let (wait, best) = next_window(planets, t, from);
         let now = propellant(dv);
         let _ = writeln!(

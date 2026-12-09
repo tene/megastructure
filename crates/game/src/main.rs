@@ -457,6 +457,37 @@ fn test_actions(
     mut pad: Local<Option<(Entity, flow::NodeId)>>,
 ) {
     let test = std::env::var("MEGA_TEST").unwrap_or_default();
+    if test == "remove" {
+        // A silo in front of the player and a battery bank beside it; the
+        // bank is removed and its parts go back into the silo.
+        *frame += 1;
+        let Ok(p) = players.single() else { return };
+        if *frame == 20 {
+            factory::spawn_machine(
+                &mut commands,
+                &mut fac,
+                &planet,
+                planet.here,
+                factory::MachineKind::Storage,
+                p.pos + p.forward * 7.0,
+            );
+            let (e, _) = factory::spawn_machine(
+                &mut commands,
+                &mut fac,
+                &planet,
+                planet.here,
+                factory::MachineKind::Battery,
+                p.pos + p.right() * 12.0,
+            );
+            *pad = Some((e, flow::NodeId(0)));
+        }
+        if *frame == 40
+            && let Some((e, _)) = *pad
+        {
+            commands.client_trigger(net::RemoveRequest { machine: e });
+        }
+        return;
+    }
     if test == "beam" {
         // A power receiver in front of the player (start with
         // MEGA_LAUNCHED set to have a swarm to beam from).

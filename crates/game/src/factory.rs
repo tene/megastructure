@@ -1393,25 +1393,53 @@ fn on_remove(
     req: On<FromClient<RemoveRequest>>,
     mut commands: Commands,
     mut factory: ResMut<FactoryRes>,
-    machines: Query<(&Machine, &Node)>,
+    machines: crate::progress::Silos,
     conveyors: Query<(Entity, &Conveyor)>,
 ) {
     let e = req.machine;
-    let Ok((m, node)) = machines.get(e) else {
+    let Ok((m, node, body)) = machines.get(e) else {
         return;
     };
-    factory.remove_node(node.0);
+    let (kind, node, body) = (m.kind, node.0, body.0);
+    // Don't throw away a store's contents or a pad's cargo.
+    let held = factory
+        .node(node)
+        .map_or(0.0, |n| n.input.total() + n.output.total());
+    if matches!(kind, MachineKind::Storage | MachineKind::Pad) && held > 1.0 {
+        net::reply(
+            &mut commands,
+            req.client_id,
+            format!(
+                "{} still holds {}: belt it out before removing it",
+                kind.name(),
+                fmt_kg(held)
+            ),
+        );
+        return;
+    }
+    // Give back what it cost, into silos on this moon.
+    let mut back = 0.0;
+    let mut lost = 0.0;
+    for &(item, kg) in crate::progress::build_cost(kind) {
+        let put = crate::progress::put_in_silos(&mut factory, &machines, body, node, item, kg);
+        back += put;
+        lost += kg - put;
+    }
+    factory.remove_node(node);
     for (ce, c) in &conveyors {
         if c.from == e || c.to == e {
             commands.entity(ce).despawn();
         }
     }
     commands.entity(e).despawn();
-    net::reply(
-        &mut commands,
-        req.client_id,
-        format!("Removed {}", m.kind.name()),
-    );
+    let mut text = format!("Removed {}", kind.name());
+    if back > 0.0 {
+        text += &format!("; {} of parts back in the silos", fmt_kg(back));
+    }
+    if lost > 0.0 {
+        text += &format!("; {} lost (no silo room on this moon)", fmt_kg(lost));
+    }
+    net::reply(&mut commands, req.client_id, text);
 }
 
 fn draw_previews(
