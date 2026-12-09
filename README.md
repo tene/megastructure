@@ -293,6 +293,25 @@ For testing, `MEGA_MILESTONE=n` starts with n goals reached and
 `MEGA_LAUNCHED=kg` starts with that much launched. `MEGA_VIEW=dyson` looks
 at the sun.
 
+### Power from the swarm
+
+![A power receiver taking 100 MW from the first 10 kt of collectors](docs/images/receiver.png)
+
+The collectors beam power home, as microwaves, like the space solar power
+designs. Catch it with a **power receiver** (key G, 4 t of frames and 2 t
+of silicon, unlocked with the launch loop): a rectenna, a wide mesh of
+antennas that turns the beam back into electricity, on either moon.
+
+The swarm beams 10 W for every kg of collectors in orbit. That's a small
+share of what they catch so close to the star, because most of it goes to
+the swarm's own work. So the first 10 kt of collectors send 100 MW, enough
+for a launch loop, and every launch adds more. One receiver takes up
+to 250 MW. When the swarm sends less than the receivers could take, it
+splits the beam evenly among them. The swarm stays close to the star, so a
+receiver only gets the beam while the star is up (fading out a few degrees
+below the horizon) and loses it when the giant passes in front. Batteries
+carry the night. `MEGA_TEST=beam` puts a receiver in front of you.
+
 ## Saving
 
 The game that runs the world (hosting or solo) saves it to

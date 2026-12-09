@@ -4,6 +4,12 @@
 //! When machines want more than their moon's grid supplies, every machine
 //! there slows down by the same factor. Batteries soak up spare power by
 //! day and give it back at night.
+//!
+//! Once collectors are in orbit round the star, they beam power down (as
+//! microwaves, like the space solar power designs) to receivers on either
+//! moon: a rectenna, a wide mesh of antennas and diodes that turns the beam
+//! back into electricity. The swarm sits close to the star, so a receiver
+//! gets its beam while the star is up, unless the giant is in the way.
 
 use crate::factory::{FactoryRes, Machine, MachineKind, Node, Placed};
 use crate::net::{GameState, TeamStats, is_authority};
@@ -21,6 +27,14 @@ pub const PAD_POWER: f64 = 1.0e6;
 /// One solar array facing the sun straight on, W.
 pub const SOLAR_PEAK: f64 = 2.0e6;
 
+/// What the swarm beams home per kg of collectors in orbit, W. Thin-film
+/// collectors close to the star catch a lot more than this, but most of
+/// their output goes to the swarm's own work (holding station, building
+/// more of itself); this is the share left for the moons.
+pub const BEAM_PER_KG: f64 = 10.0;
+/// Most one receiver can take, W.
+pub const RECEIVER_MAX: f64 = 250.0e6;
+
 /// Energy one battery bank holds, J (about 550 kWh).
 pub const BATTERY_CAPACITY: f64 = 2.0e9;
 /// Fastest one battery bank charges or discharges, W.
@@ -32,7 +46,11 @@ pub fn draw(kind: MachineKind) -> f64 {
         MachineKind::Drill => 0.2e6,
         MachineKind::Smelter => 1.0e6,
         MachineKind::Assembler => 0.5e6,
-        MachineKind::Storage | MachineKind::Solar | MachineKind::Battery | MachineKind::Pad => 0.0,
+        MachineKind::Storage
+        | MachineKind::Solar
+        | MachineKind::Battery
+        | MachineKind::Pad
+        | MachineKind::Receiver => 0.0,
         MachineKind::Hub => 1.5e6,
         MachineKind::Driver => 10.0e6,
         MachineKind::Loop => 100.0e6,
@@ -43,6 +61,49 @@ pub fn draw(kind: MachineKind) -> f64 {
 /// none once it has set.
 pub fn solar_output(pos: Vec3, sun: Vec3) -> f64 {
     SOLAR_PEAK * pos.normalize().dot(sun).max(0.0) as f64
+}
+
+/// How much of the swarm a receiver at `pos` can see, 0 to 1: it fades
+/// as the star sets (the swarm reaches a few degrees past it), and the
+/// giant passing in front cuts it.
+pub fn beam_visibility(pos: Vec3, sun: &crate::sky::Sun) -> f64 {
+    let height = pos.normalize().dot(sun.dir) as f64;
+    let rise = ((height + 0.1) / 0.2).clamp(0.0, 1.0);
+    rise * rise * (3.0 - 2.0 * rise) * sun.light as f64
+}
+
+/// The swarm's beam, shared out among the receivers that can see it.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct Beam {
+    /// What the swarm can beam, W.
+    pub available: f64,
+    /// What the receivers could take, W, and what they get of that, 0 to 1.
+    pub wanted: f64,
+    pub share: f64,
+}
+
+impl Beam {
+    /// Splits `available` among receivers that see the given amounts of
+    /// the swarm: each takes up to its limit, scaled by how much it sees,
+    /// and all are cut back alike when there isn't enough.
+    pub fn share_out(available: f64, visible: &[f64]) -> Self {
+        let wanted: f64 = visible.iter().map(|v| v * RECEIVER_MAX).sum();
+        let share = if wanted > 0.0 {
+            (available / wanted).min(1.0)
+        } else {
+            0.0
+        };
+        Self {
+            available,
+            wanted,
+            share,
+        }
+    }
+
+    /// What a receiver that sees `visible` of the swarm gets, W.
+    pub fn output(&self, visible: f64) -> f64 {
+        visible * RECEIVER_MAX * self.share
+    }
 }
 
 /// Host: each moon's grid.
@@ -148,12 +209,14 @@ pub struct PowerPlugin;
 
 impl Plugin for PowerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Grid>().add_systems(
-            FixedUpdate,
-            balance
-                .run_if(is_authority)
-                .run_if(in_state(GameState::Playing)),
-        );
+        app.init_resource::<Grid>()
+            .init_resource::<Beam>()
+            .add_systems(
+                FixedUpdate,
+                balance
+                    .run_if(is_authority)
+                    .run_if(in_state(GameState::Playing)),
+            );
     }
 }
 
@@ -168,6 +231,8 @@ fn balance(
     mut grid: ResMut<Grid>,
     sun: Res<crate::sky::Sun>,
     mut stats: Query<&mut PowerStats, With<TeamStats>>,
+    progress: Query<&crate::progress::Progress, With<TeamStats>>,
+    mut beam: ResMut<Beam>,
 ) {
     let n = BODY_COUNT as usize;
     let mut supply = vec![0.0; n];
@@ -179,6 +244,8 @@ fn balance(
     let suns: Vec<crate::sky::Sun> = (0..BODY_COUNT)
         .map(|b| crate::sky::Sun::at(sun.t, b))
         .collect();
+    // Receivers, by moon and how much of the swarm each sees.
+    let mut receivers = Vec::new();
     for (m, placed, node, colony, body) in &machines {
         let b = (body.0 as usize).min(n - 1);
         let busy = match m.kind {
@@ -201,11 +268,21 @@ fn balance(
                 supply[b] += PAD_POWER;
                 false
             }
+            MachineKind::Receiver => {
+                receivers.push((b, beam_visibility(placed.pos(), &suns[b])));
+                false
+            }
             MachineKind::Storage => false,
         };
         if busy {
             demand[b] += draw(m.kind);
         }
+    }
+    let launched = progress.single().map_or(0.0, |p| p.launched);
+    let visible: Vec<f64> = receivers.iter().map(|&(_, v)| v).collect();
+    *beam = Beam::share_out(launched * BEAM_PER_KG, &visible);
+    for &(b, v) in &receivers {
+        supply[b] += beam.output(v);
     }
     let mut all = PowerStats::default();
     for b in 0..n {
@@ -343,6 +420,28 @@ mod tests {
             settle(2e6, 3e6, &mut stored, BATTERY_CAPACITY, BATTERY_RATE, 1.0),
             0.0
         );
+    }
+
+    #[test]
+    fn the_beam_is_shared_among_receivers_that_see_the_swarm() {
+        // Plenty: each takes its limit, by how much it sees.
+        let b = Beam::share_out(1e12, &[1.0, 0.5, 0.0]);
+        assert_eq!(b.output(1.0), RECEIVER_MAX);
+        assert_eq!(b.output(0.5), RECEIVER_MAX * 0.5);
+        assert_eq!(b.output(0.0), 0.0);
+        // Short: everything the swarm sends arrives, split alike.
+        let b = Beam::share_out(100e6, &[1.0, 1.0]);
+        assert!((b.output(1.0) * 2.0 - 100e6).abs() < 1.0);
+        // The first 10 kt of collectors can run a launch loop.
+        let first = Beam::share_out(10.0e6 * BEAM_PER_KG, &[1.0]);
+        assert!(first.output(1.0) >= draw(MachineKind::Loop));
+        // The star overhead, at night, and setting.
+        let sun = crate::sky::Sun::at(0.0, crate::terrain::STARTER);
+        assert_eq!(beam_visibility(sun.dir * 1000.0, &sun), sun.light as f64);
+        assert_eq!(beam_visibility(-sun.dir * 1000.0, &sun), 0.0);
+        let side = sun.dir.any_orthonormal_vector();
+        let v = beam_visibility(side * 1000.0, &sun);
+        assert!((v - 0.5 * sun.light as f64).abs() < 1e-3, "{v}");
     }
 
     #[test]

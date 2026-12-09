@@ -457,6 +457,23 @@ fn test_actions(
     mut pad: Local<Option<(Entity, flow::NodeId)>>,
 ) {
     let test = std::env::var("MEGA_TEST").unwrap_or_default();
+    if test == "beam" {
+        // A power receiver in front of the player (start with
+        // MEGA_LAUNCHED set to have a swarm to beam from).
+        *frame += 1;
+        let Ok(p) = players.single() else { return };
+        if *frame == 20 {
+            factory::spawn_machine(
+                &mut commands,
+                &mut fac,
+                &planet,
+                planet.here,
+                factory::MachineKind::Receiver,
+                p.pos + p.forward * 9.0,
+            );
+        }
+        return;
+    }
     if test == "auto" {
         // A full automatic pad beside the player: it ships when the window
         // opens.
