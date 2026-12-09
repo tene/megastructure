@@ -454,7 +454,7 @@ fn test_actions(
     players: Query<&Player>,
     planet: Res<PlanetRes>,
     mut fac: ResMut<factory::FactoryRes>,
-    mut pad: Local<Option<Entity>>,
+    mut pad: Local<Option<(Entity, flow::NodeId)>>,
 ) {
     let test = std::env::var("MEGA_TEST").unwrap_or_default();
     if test == "travel" {
@@ -472,14 +472,33 @@ fn test_actions(
                 at,
             );
             if let Some(n) = fac.node_mut(node) {
-                n.input.add(flow::Item::Water, factory::PAD_TANK);
+                n.input.add(flow::Item::Water, 4_000.0);
+                n.input.add(flow::Item::IronIngot, 1_500.0);
             }
-            *pad = Some(e);
+            *pad = Some((e, node));
         }
+        // Ship the ingots on their own, then refuel and fly after them.
         if *frame == 40
-            && let Some(e) = *pad
+            && let Some((e, _)) = *pad
         {
-            commands.client_trigger(travel::TravelRequest { pad: e });
+            commands.client_trigger(travel::TravelRequest {
+                pad: e,
+                crewed: false,
+            });
+        }
+        if *frame == 50
+            && let Some((_, node)) = *pad
+            && let Some(n) = fac.node_mut(node)
+        {
+            n.input.add(flow::Item::Water, 3_000.0);
+        }
+        if *frame == 60
+            && let Some((e, _)) = *pad
+        {
+            commands.client_trigger(travel::TravelRequest {
+                pad: e,
+                crewed: true,
+            });
         }
         return;
     }

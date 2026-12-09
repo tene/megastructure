@@ -95,7 +95,12 @@ pub struct SaveFile {
     pub inventory: Vec<f64>,
     pub tailings: f64,
     pub progress: Progress,
+    /// Energy in the starter moon's batteries, J.
     pub battery: f64,
+    /// In every moon's, J (saves from before there were two moons have
+    /// only `battery`).
+    #[serde(default)]
+    pub batteries: Vec<f64>,
     pub next_excavation: u32,
     pub machines: Vec<SavedMachine>,
     /// Conveyors, as indices into `machines`.
@@ -378,7 +383,8 @@ fn snapshot(
         inventory: inventory.0.0.to_vec(),
         tailings: stats.tailings,
         progress: progress.cloned().unwrap_or_default(),
-        battery: grid.stored,
+        battery: grid.bodies[STARTER as usize].stored,
+        batteries: grid.bodies.iter().map(|g| g.stored).collect(),
         next_excavation: next.0,
         machines: saved,
         conveyors,
@@ -486,7 +492,13 @@ fn load(
         }
     }
     stats.tailings = save.tailings;
-    grid.stored = save.battery;
+    for (i, g) in grid.bodies.iter_mut().enumerate() {
+        g.stored = match save.batteries.get(i) {
+            Some(&j) => j,
+            None if i == STARTER as usize => save.battery,
+            None => 0.0,
+        };
+    }
     next.0 = save.next_excavation;
     *team_progress = save.progress.clone();
 
@@ -597,6 +609,7 @@ mod tests {
                 ..default()
             },
             battery: 1e9,
+            batteries: vec![1e9, 5e8],
             next_excavation: 1,
             machines: vec![SavedMachine {
                 kind: MachineKind::Assembler,

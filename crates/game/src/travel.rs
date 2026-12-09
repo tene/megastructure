@@ -1,9 +1,12 @@
-//! Flying between the moons.
+//! Flying between the moons, and shipping cargo.
 //!
-//! A launch pad (key L) holds water, belted in from a smelter melting ice.
-//! Looking at a pad and pressing E flies you to the other moon, burning
-//! water as propellant (split into hydrogen and oxygen, as real rockets
-//! made in space would be fuelled). How much depends on the orbits:
+//! A launch pad (key L) is loaded by conveyor: water for propellant (split
+//! into hydrogen and oxygen, as rockets fuelled in space would be) and
+//! anything else as cargo. Looking at a pad, E flies you to the other moon
+//! with the load; C sends the load on its own, uncrewed. The cargo comes
+//! out of the pad at the other end, ready to belt away. The water burned
+//! follows the rocket equation for the ship plus its load, and the
+//! delta-v depends on the orbits:
 //!
 //! - climbing out of one moon's gravity and landing on the other's, and
 //! - a Hohmann transfer between the two moons' orbits round the giant,
@@ -14,7 +17,7 @@
 //! has no pad yet, your ship stays there and becomes one, so you can refuel
 //! it and come back.
 
-use crate::factory::{FactoryRes, Machine, MachineKind, Node, Placed, spawn_machine};
+use crate::factory::{FactoryRes, Machine, MachineKind, Node, Placed, fmt_kg, spawn_machine};
 use crate::net::{self, GameState};
 use crate::player::{Player, Tool};
 use crate::sky::{GIANT, sky_index, system};
@@ -27,8 +30,10 @@ use flow::Item;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
-/// The ship, its crew and cargo, empty of propellant, kg.
+/// The ship and its crew, empty, kg.
 pub const DRY_MASS: f64 = 10_000.0;
+/// An uncrewed cargo ship, empty, kg.
+pub const CARGO_DRY_MASS: f64 = 4_000.0;
 /// Exhaust velocity of a hydrogen-oxygen engine, m/s.
 pub const EXHAUST_VELOCITY: f64 = 4_400.0;
 
@@ -37,6 +42,8 @@ pub const EXHAUST_VELOCITY: f64 = 4_400.0;
 pub struct TravelRequest {
     #[entities]
     pub pad: Entity,
+    /// Whether the player rides along (or the load goes alone).
+    pub crewed: bool,
 }
 
 /// The host to a player: you've landed here.
@@ -124,9 +131,18 @@ pub fn delta_v(planets: &PlanetRes, t: f64, from: BodyId, to: BodyId) -> f64 {
     escape(from) + transfer + escape(to)
 }
 
-/// Water burned for a given delta-v, by the rocket equation.
+/// Water burned for a given delta-v by a crewed ship carrying nothing
+/// but its propellant, by the rocket equation.
 pub fn propellant(dv: f64) -> f64 {
     DRY_MASS * ((dv / EXHAUST_VELOCITY).exp() - 1.0)
+}
+
+/// Water burned for a given delta-v by a ship of `dry` mass loaded with
+/// `load` kg (the water to burn included): the rocket equation, with what's
+/// left of the load as payload.
+pub fn burn(dv: f64, dry: f64, load: f64) -> f64 {
+    let k = (dv / EXHAUST_VELOCITY).exp() - 1.0;
+    (dry + load) * k / (1.0 + k)
 }
 
 /// The cheapest launch in the next few hours: how long to wait, s, and the
@@ -146,30 +162,52 @@ pub fn next_window(planets: &PlanetRes, t: f64, from: BodyId) -> (f64, f64) {
     best
 }
 
-/// HUD lines for a pad.
-pub fn describe(planets: &PlanetRes, t: f64, from: BodyId, water: f64, s: &mut String) {
+/// HUD lines for a pad holding `load`.
+pub fn describe(
+    planets: &PlanetRes,
+    t: f64,
+    from: BodyId,
+    load: &flow::Stock,
+    unloaded: &flow::Stock,
+    s: &mut String,
+) {
+    use crate::factory::fmt_kg;
     use std::fmt::Write;
     let to = destination(from);
-    let now = propellant(delta_v(planets, t, from, to));
-    let (wait, best) = next_window(planets, t, from);
+    let total = load.total();
+    let water = load.get(Item::Water);
     let _ = writeln!(
         s,
-        "  Water tank {} / {}",
-        crate::factory::fmt_kg(water),
-        crate::factory::fmt_kg(crate::factory::PAD_TANK)
+        "  Loaded {} / {} (water {})",
+        fmt_kg(total),
+        fmt_kg(crate::factory::PAD_HOLD),
+        fmt_kg(water)
     );
-    let _ = writeln!(
-        s,
-        "  To {} now: {} of water   (E to launch)",
-        body_name(to),
-        crate::factory::fmt_kg(now)
-    );
-    if wait > 0.0 {
+    if unloaded.total() > 1.0 {
         let _ = writeln!(
             s,
-            "  Launch window in {} min: {}",
+            "  Unloaded {} waiting to be belted away",
+            fmt_kg(unloaded.total())
+        );
+    }
+    let dv = delta_v(planets, t, from, to);
+    let crewed = burn(dv, DRY_MASS, total);
+    let cargo = burn(dv, CARGO_DRY_MASS, total);
+    let _ = writeln!(
+        s,
+        "  To {}: E to fly ({} water), C to send the load ({} water)",
+        body_name(to),
+        fmt_kg(crewed),
+        fmt_kg(cargo)
+    );
+    let (wait, best) = next_window(planets, t, from);
+    if wait > 0.0 {
+        let now = propellant(dv);
+        let _ = writeln!(
+            s,
+            "  Launch window in {} min ({:.0}% less water)",
             (wait / 60.0).round(),
-            crate::factory::fmt_kg(best)
+            (1.0 - best / now) * 100.0
         );
     } else {
         let _ = writeln!(s, "  The launch window is open now");
@@ -183,13 +221,14 @@ fn travel_input(
     tool: Res<Tool>,
     machines: Query<&Machine>,
 ) {
-    if !keys.just_pressed(KeyCode::KeyE) {
+    let crewed = keys.just_pressed(KeyCode::KeyE);
+    if !crewed && !keys.just_pressed(KeyCode::KeyC) {
         return;
     }
     if let Some(e) = tool.hover_machine
         && machines.get(e).is_ok_and(|m| m.kind == MachineKind::Pad)
     {
-        commands.client_trigger(TravelRequest { pad: e });
+        commands.client_trigger(TravelRequest { pad: e, crewed });
     }
 }
 
@@ -211,37 +250,57 @@ fn on_travel(
         return;
     }
     let to = destination(from.0);
-    let need = propellant(delta_v(&planets, sun.t, from.0, to));
-    let have = factory
-        .node(node.0)
-        .map_or(0.0, |n| n.input.get(Item::Water));
+    let Some(load) = factory.node(node.0).map(|n| n.input.clone()) else {
+        return;
+    };
+    let dry = if req.crewed { DRY_MASS } else { CARGO_DRY_MASS };
+    let need = burn(delta_v(&planets, sun.t, from.0, to), dry, load.total());
+    let have = load.get(Item::Water);
     if have < need {
         net::reply(
             &mut commands,
             req.client_id,
             format!(
-                "Launch pad needs {} of water to reach {} (has {})",
-                crate::factory::fmt_kg(need),
+                "Needs {} of water to reach {} with this load (has {})",
+                fmt_kg(need),
                 body_name(to),
-                crate::factory::fmt_kg(have)
+                fmt_kg(have)
             ),
         );
         return;
     }
-    if let Some(n) = factory.node_mut(node.0) {
-        n.input.take(Item::Water, need);
-    }
-    // Land beside a pad there, or make the ship into one.
-    let pad = pads
+    // Burn the water; the rest of the load is cargo.
+    let mut cargo = load;
+    cargo.take(Item::Water, need);
+    // Land at a pad there, or make the ship into one.
+    let existing = pads
         .iter()
         .find(|(m, _, b, _)| m.kind == MachineKind::Pad && b.0 == to)
-        .map(|(_, _, _, p)| p.pos());
-    let at = match pad {
-        Some(p) => p,
+        .map(|(_, n, _, p)| (n.0, p.pos()));
+    if let Some((dest, _)) = existing {
+        let waiting = factory.node(dest).map_or(0.0, |n| n.output.total());
+        if cargo.total() > 1.0 && waiting + cargo.total() > crate::factory::PAD_HOLD {
+            net::reply(
+                &mut commands,
+                req.client_id,
+                format!(
+                    "The pad on {} still holds {} of unloaded cargo: belt it away first",
+                    body_name(to),
+                    fmt_kg(waiting)
+                ),
+            );
+            return;
+        }
+    }
+    if let Some(n) = factory.node_mut(node.0) {
+        n.input = flow::Stock::default();
+    }
+    let (dest, at) = match existing {
+        Some(x) => x,
         None => {
             let dir = landing_dir(&planets, to);
             let p = dir * planets.body(to).height_at_dir(dir.as_dvec3());
-            spawn_machine(
+            let (_, n) = spawn_machine(
                 &mut commands,
                 &mut factory,
                 &planets,
@@ -249,19 +308,43 @@ fn on_travel(
                 MachineKind::Pad,
                 p,
             );
-            p
+            (n, p)
         }
     };
+    let carried = cargo.total();
+    if let Some(n) = factory.node_mut(dest) {
+        for (item, kg) in cargo.iter() {
+            n.output.add(item, kg);
+        }
+    }
+    info!(
+        "A {} ship flew to {}, burning {need:.0} kg of water and carrying {carried:.0} kg",
+        if req.crewed { "crewed" } else { "cargo" },
+        body_name(to)
+    );
+    let what = if carried > 0.0 {
+        format!(" with {} of cargo", fmt_kg(carried))
+    } else {
+        String::new()
+    };
+    if !req.crewed {
+        net::reply(
+            &mut commands,
+            req.client_id,
+            format!(
+                "Sent a ship to {}{what} ({} of water burned)",
+                body_name(to),
+                fmt_kg(need)
+            ),
+        );
+        return;
+    }
     // Step off the pad.
     let up = at.normalize();
     let side = up.any_orthonormal_vector();
     let r = planets.body(to).spec.radius;
     let dir = (up + side * 9.0 / r).normalize();
     let ground = planets.body(to).height_at_dir(dir.as_dvec3());
-    info!(
-        "A player flew to {}, burning {need:.0} kg of water",
-        body_name(to)
-    );
     commands.server_trigger(ToClients {
         targets: SendTargets::Single(req.client_id),
         message: Landed {
@@ -274,9 +357,9 @@ fn on_travel(
         &mut commands,
         req.client_id,
         format!(
-            "Landed on {} ({} of water burned)",
+            "Landed on {}{what} ({} of water burned)",
             body_name(to),
-            crate::factory::fmt_kg(need)
+            fmt_kg(need)
         ),
     );
 }
@@ -325,6 +408,23 @@ mod tests {
         assert!(wait >= 0.0 && (best - lo).abs() < lo * 0.05);
         // Both ways.
         assert!(propellant(delta_v(&planets, 0.0, DARK_MOON, STARTER)) > 100.0);
+    }
+
+    #[test]
+    fn cargo_costs_water_and_uncrewed_ships_are_cheaper() {
+        let dv = 160.0;
+        // Loaded with just enough water, the ship burns all of it.
+        let empty = propellant(dv);
+        assert!((burn(dv, DRY_MASS, empty) - empty).abs() < 1e-6);
+        // Loading 5 t costs more water; an uncrewed ship less.
+        assert!(burn(dv, DRY_MASS, 5_000.0) > empty);
+        assert!(burn(dv, CARGO_DRY_MASS, 5_000.0) < burn(dv, DRY_MASS, 5_000.0));
+        // The water burned plus what's left reach the same total as the
+        // rocket equation from the start: m0 / m1 = e^(dv / ve).
+        let load = 6_000.0;
+        let b = burn(dv, DRY_MASS, load);
+        let ratio = (DRY_MASS + load) / (DRY_MASS + load - b);
+        assert!((ratio - (dv / EXHAUST_VELOCITY).exp()).abs() < 1e-9);
     }
 
     #[test]
